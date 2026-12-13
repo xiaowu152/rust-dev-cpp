@@ -16,10 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NEW_TAG: v0.1.0-beta.5
-  OLD_TAG: v0.1.0-beta.4
-  APP_VER: 0.1.0-beta.5
-  BUILD_NO: 5
+  NEW_TAG: v0.1.0-beta.6
+  OLD_TAG: v0.1.0-beta.5
+  APP_VER: 0.1.0-beta.6
+  BUILD_NO: 6
   WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
   WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
 
@@ -45,7 +45,7 @@ jobs:
       - name: 按需打补丁（用 patch 而不是 git apply）
         if: steps.gate.outputs.skip == '0'
         run: |
-          for p in patch-beta02 patch-ai; do
+          for p in patch-beta02 patch-ai patch-stream; do
             if [ -f "tools/$p.patch.gz.b64" ]; then
               base64 -d "tools/$p.patch.gz.b64" | gunzip > "/tmp/$p.patch"
               if patch -p1 --forward --dry-run -i "/tmp/$p.patch" >/dev/null 2>&1; then
@@ -59,6 +59,7 @@ jobs:
           wc -l src/main.rs
           grep -q "AI_PANEL_W" src/main.rs || { echo "AI 补丁未应用，终止构建"; exit 1; }
           grep -q "CXX ?= g++" src/main.rs || { echo "C++ 补丁未应用，终止构建"; exit 1; }
+          grep -q "sse_delta" src/main.rs || { echo "流式补丁未应用，终止构建"; exit 1; }
           echo "补丁层已确认"
 
       - name: 缓存 winlibs
@@ -122,6 +123,7 @@ jobs:
             echo "产物里没有 deepseek，AI 侧边栏没进去，不发布"
             exit 1
           fi
+          strings -a dist/orwell.exe | grep -q "text/event-stream" || echo "提示：没找到 text/event-stream 字面量"
           echo "产物已含 AI 侧边栏（deepseek 端点字符串在）"
 
       - name: 打安装包
@@ -138,7 +140,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for t in "$OLD_TAG" v0.1.0-beta.3 v0.1.0-beta.2 v0.1.0-beta.1 v1.0.0-alpha; do
+          for t in "$OLD_TAG" v0.1.0-beta.4 v0.1.0-beta.3 v0.1.0-beta.2 v0.1.0-beta.1 v1.0.0-alpha; do
             gh release delete "$t" --yes --cleanup-tag 2>&1 || echo "$t 已不存在"
           done
 
@@ -148,10 +150,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat > /tmp/notes.md <<'EOF'
-          Rust Dev-C++ · Beta 0.5 build 5（AI 侧边栏，已校正自检判据）
+          Rust Dev-C++ · Beta 0.6 build 6（流式输出）
 
-          beta.3 是空壳（git apply 拒收 -U0 补丁静默跳过），beta.4 折在最后一道自检上：拿常量名 AI_PANEL_W 去 exe 里 strings，release+strip 后符号名本来就不在二进制里，属于判据写错，不是代码坏。
-          本版两道闸：源码里断言 AI_PANEL_W，产物里断言 deepseek 接口字符串（这个是真留在二进制里的 UTF-8 字面量）。
+          beta.5 是真装进 AI 的一版，但仍然是一次性吐完整段。本版改 SSE 流式：Accept: text/event-stream，按行读 data:，从 delta.content 抠增量，攒到 80 字或 50ms 刷一次 UI（Win7 上刷太勤会把 RichEdit 打死）。
+          不想流式就关：orwell.cfg 里写 AI_STREAM=0，退回一次性整段。
 
           AI 侧边栏（菜单“AI 助手”，Ctrl+I）：
           - 右侧面板：对话记录 + 输入框 + 发送
@@ -160,11 +162,11 @@ jobs:
               AI_KEY=sk-xxx
               AI_URL=https://api.deepseek.com/chat/completions
               AI_MODEL=deepseek-chat
-          - 非流式；没配 AI_KEY 会在面板里直接告诉你怎...么配
+          - 流式输出（SSE），AI_STREAM=0 可关；没配 AI_KEY 会在面板里直接告诉你怎么配
 
           Win7 前提：TLS 1.2（KB3140245 或 IE11）。仍未真机验证。
           EOF
-          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.5 build 5（AI 侧边栏）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
+          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.6 build 6（流式输出）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
           gh release view "$NEW_TAG" --json assets -q '.assets[] | "\(.name) \(.size)"'
 
       - name: 回写源码到 main
@@ -174,5 +176,5 @@ jobs:
         run: |
           SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
           b64=$(base64 -w0 src/main.rs)
-          jq -n --arg m "chore: 回写 Beta 0.5 源码（AI 侧边栏）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
+          jq -n --arg m "chore: 回写 Beta 0.6 源码（流式输出）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
           gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
