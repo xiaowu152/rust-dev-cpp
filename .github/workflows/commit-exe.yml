@@ -1,0 +1,64 @@
+# 把已经编译好的 orwell.exe 一次写入仓库 dist/，然后自废武功（dist/orwell.exe 已存在就再也不干活）。
+# 不编译、不跑测试、不建 Release。
+# 只在 push 到 main 时触发，且第一次就自己检查“已经有文件了没”。
+
+name: commit-exe
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  EXPECT_MD5: 317a944fd5f9191af80df24f972e97cb
+  EXE_URL: https://aka.doubaocdn.com/s/AUUm6tAtRw
+
+jobs:
+  commit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉仓库
+        uses: actions/checkout@v4
+
+      - name: 已经有了就不重复写入
+        id: check
+        run: |
+          if [ -f dist/orwell.exe ]; then
+            echo "dist/orwell.exe 已存在，跳过"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 下载 exe
+        if: steps.check.outputs.skip == '0'
+        run: |
+          mkdir -p dist
+          curl -L --retry 3 --retry-delay 2 -o dist/orwell.exe "$EXE_URL"
+          ls -l dist/orwell.exe
+
+      - name: 校验 MD5（对不上就中止）
+        if: steps.check.outputs.skip == '0'
+        run: |
+          ACTUAL=$(md5sum dist/orwell.exe | cut -d' ' -f1)
+          echo "expect: $EXPECT_MD5"
+          echo "actual: $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECT_MD5" ]; then
+            echo "::error::MD5 不符，拒绝提交"
+            exit 1
+          fi
+          echo "$ACTUAL  dist/orwell.exe" > dist/orwell.exe.md5
+          ls -l dist
+
+      - name: 提交进仓库
+        if: steps.check.outputs.skip == '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/orwell.exe dist/orwell.exe.md5
+          git commit -m "bin: orwell.exe alpha 0.1 [skip ci]"
+          git push

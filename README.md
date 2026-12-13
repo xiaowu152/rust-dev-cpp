@@ -2,6 +2,16 @@
 
 Orwell Dev-C++ 的 Rust 全量重写。alpha 0.1，Win32 原生，Windows 7 SP1 可运行。
 
+## 下载（就在本仓库里，不靠 Release）
+
+可执行文件已直接放进仓库的 `dist/` 目录。点下面的链接就能下，不需要去 Release 页，也没有 Release 页：
+
+- **直接下载 exe**：https://github.com/xiaowu152/rust-dev-cpp/raw/main/dist/orwell.exe
+- 浏览文件页（能看到大小和提交记录）：https://github.com/xiaowu152/rust-dev-cpp/blob/main/dist/orwell.exe
+- **校验用 MD5**：https://github.com/xiaowu152/rust-dev-cpp/raw/main/dist/orwell.exe.md5
+
+下完先对一下：`361,984` 字节，MD5 `317a944fd5f9191af80df24f972e97cb`。对不上就是下载残了，重下。
+
 ## 这不是 Mini IDE
 
 目标是把 Dev-C++ 5.11 的 59 个 Pascal 单元 / 37 个窗体逐模块重写成 Rust，一个功能都不少。当前是 alpha 0.1，只完成了前两批。
@@ -41,13 +51,14 @@ Win7 本机：锁 Rust 1.77（1.78 起官方不再支持 Win7 目标），target
 
 ## 产物
 
-- `orwell.exe` 361,984 字节 / MD5 `317a944fd5f9191af80df24f972e97cb`
+- `dist/orwell.exe` 361,984 字节 / MD5 `317a944fd5f9191af80df24f972e97cb`
 - 依赖 DLL：ADVAPI32 / bcrypt / comdlg32 / GDI32 / KERNEL32 / msvcrt / ntdll / USER32，全部 Win7 自带
 
 ## 结构
 
 - `src/win.rs` — 全部 Win32 FFI 与常量
 - `src/main.rs` — 业务逻辑
+- `dist/` — 可执行文件（由 `commit-exe` 工作流一次写入，与源码同一 commit 树）
 
 ## 状态
 
