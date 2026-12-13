@@ -2,8 +2,9 @@
 # 不编译、不构建、不跑测试。
 #
 # 触发方式：
-#   1) 推 tag：git tag v0.1.0-alpha.1 && git push --tags
-#   2) 手动：Actions 页面 Run workflow，填 tag 名
+#   1) 定时：UTC 2026-12-13 06:58（当前时间 +1 分钟），带时间窗口守卫，错过后不干活
+#   2) 推 tag：git tag v0.1.0-alpha.1 && git push --tags
+#   3) 手动：Actions → Run workflow，填 tag
 
 name: attach-release
 
@@ -11,6 +12,9 @@ on:
   push:
     tags:
       - "v*"
+  schedule:
+    # UTC 06:58，12 月 13 日。cron 不支持年份，所以靠下面的窗口守卫卡成一次性
+    - cron: "58 6 13 12 *"
   workflow_dispatch:
     inputs:
       tag:
@@ -21,20 +25,46 @@ on:
 permissions:
   contents: write
 
+env:
+  EXPECT_MD5: 317a944fd5f9191af80df24f972e97cb
+  EXE_URL: https://aka.doubaocdn.com/s/AUUm6tAtRw
+  TARGET_UTC: "2026-12-13 06:58:00"
+  # 定时触发时允许的最大延迟（秒）。GitHub 定时任务经常晚几分钟，给 30 分钟窗口
+  WINDOW_SEC: "1800"
+  DEFAULT_TAG: v0.1.0-alpha.1
+
 jobs:
   attach:
     runs-on: ubuntu-latest
-    env:
-      EXPECT_MD5: 317a944fd5f9191af80df24f972e97cb
-      EXE_URL: https://aka.doubaocdn.com/s/AUUm6tAtRw
     steps:
+      - name: 时间窗口守卫
+        id: guard
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "非定时触发，直接放行"
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          NOW=$(date -u +%s)
+          EPOCH=$(date -u -d "$TARGET_UTC" +%s)
+          DELAY=$(( NOW - EPOCH ))
+          echo "now=$(date -u '+%F %T')  target=$TARGET_UTC  delay=${DELAY}s"
+          if [ "$DELAY" -lt 0 ] || [ "$DELAY" -gt "$WINDOW_SEC" ]; then
+            echo "::warning::已错过 $TARGET_UTC 的 ${WINDOW_SEC}s 窗口（delay=${DELAY}s），本次不执行"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 下载已编译的 exe
+        if: steps.guard.outputs.skip != '1'
         run: |
           mkdir -p dist
           curl -L --retry 3 --retry-delay 2 -o dist/orwell.exe "$EXE_URL"
           ls -l dist/orwell.exe
 
-      - name: 校验 MD5（对不上就直接挂）
+      - name: 校验 MD5（对不上就不传）
+        if: steps.guard.outputs.skip != '1'
         run: |
           ACTUAL=$(md5sum dist/orwell.exe | cut -d' ' -f1)
           echo "expect: $EXPECT_MD5"
@@ -47,10 +77,11 @@ jobs:
           ls -l dist
 
       - name: 挂到 Release
+        if: steps.guard.outputs.skip != '1'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || env.DEFAULT_TAG }}
+          name: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || env.DEFAULT_TAG }}
           prerelease: true
           body: |
             Orwell Dev-C++ Rust 重写 · alpha 0.1 实验版
