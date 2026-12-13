@@ -1,1 +1,178 @@
-__PLACEHOLDER__
+# 发版
+
+name: release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  NEW_TAG: v0.1.0-beta.5
+  OLD_TAG: v0.1.0-beta.4
+  APP_VER: 0.1.0-beta.5
+  BUILD_NO: 5
+  WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
+  WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 新 tag 已存在就不干活
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$NEW_TAG" >/dev/null 2>&1; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 按需打补丁（用 patch 而不是 git apply）
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          for p in patch-beta02 patch-ai; do
+            if [ -f "tools/$p.patch.gz.b64" ]; then
+              base64 -d "tools/$p.patch.gz.b64" | gunzip > "/tmp/$p.patch"
+              if patch -p1 --forward --dry-run -i "/tmp/$p.patch" >/dev/null 2>&1; then
+                patch -p1 --forward -i "/tmp/$p.patch"
+                echo "APPLIED $p"
+              else
+                echo "SKIP $p（已应用或不适用）"
+              fi
+            fi
+          done
+          wc -l src/main.rs
+          grep -q "AI_PANEL_W" src/main.rs || { echo "AI 补丁未应用，终止构建"; exit 1; }
+          grep -q "CXX ?= g++" src/main.rs || { echo "C++ 补丁未应用，终止构建"; exit 1; }
+          echo "补丁层已确认"
+
+      - name: 缓存 winlibs
+        if: steps.gate.outputs.skip == '0'
+        uses: actions/cache@v4
+        with:
+          path: /tmp/mingw.zip
+          key: winlibs-${{ env.WINLIBS_TAG }}
+
+      - name: 装 NSIS + mingw 交叉编译链
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nsis unzip gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+
+      - name: 下载并裁剪工具链（保留 C 与 C++）
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          if [ ! -s /tmp/mingw.zip ]; then
+            curl -L --retry 3 -o /tmp/mingw.zip "https://github.com/brechtsanders/winlibs_mingw/releases/download/$WINLIBS_TAG/$WINLIBS_ZIP"
+          fi
+          ls -l /tmp/mingw.zip
+          rm -rf payload && mkdir -p payload
+          unzip -q /tmp/mingw.zip -d payload
+          mv payload/mingw64 payload/toolchain
+          T=payload/toolchain
+          rm -rf $T/share $T/doc
+          rm -f $T/libexec/gcc/x86_64-w64-mingw32/*/cc1obj.exe $T/libexec/gcc/x86_64-w64-mingw32/*/cc1objplus.exe $T/libexec/gcc/x86_64-w64-mingw32/*/f951.exe $T/libexec/gcc/x86_64-w64-mingw32/*/lto1.exe
+          rm -rf $T/libexec/gcc/x86_64-w64-mingw32/*/plugin
+          rm -f $T/bin/gfortran.exe $T/bin/gdb.exe $T/bin/gdbserver.exe $T/bin/doxygen.exe $T/bin/cmake.exe $T/bin/ctest.exe $T/bin/cpack.exe $T/bin/lto-dump.exe $T/bin/lto-wrapper.exe
+          rm -f $T/lib/libpython*.a $T/x86_64-w64-mingw32/lib/libpython*.a
+          du -sh $T
+          for f in bin/gcc.exe bin/g++.exe bin/mingw32-make.exe libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1.exe libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1plus.exe; do
+            test -f "$T/$f" && echo "OK  $f" || { echo "MISSING $f"; exit 1; }
+          done
+          ls -d $T/include/c++/*/ >/dev/null && echo "OK  include/c++" || { echo "MISSING include/c++"; exit 1; }
+
+      - name: C++ 交叉编译测试
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          mkdir -p /tmp/cpptest && cd /tmp/cpptest
+          printf '#include <iostream>\nint main(){ std::cout << "cpp ok" << std::endl; return 0; }\n' > hello.cpp
+          x86_64-w64-mingw32-g++ -std=gnu++17 -O2 -o hello.exe hello.cpp -lstdc++ 2>&1 | tail -5
+          file hello.exe
+
+      - name: 交叉编译 orwell.exe
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          rustup target add x86_64-pc-windows-gnu || true
+          cargo build --release --target x86_64-pc-windows-gnu 2>&1 | tee /tmp/build.log | tail -30
+          test -f target/x86_64-pc-windows-gnu/release/orwell.exe || { cp /tmp/build.log ci-diag-last.log; exit 1; }
+          mkdir -p dist
+          cp target/x86_64-pc-windows-gnu/release/orwell.exe dist/orwell.exe
+          ls -l dist/orwell.exe
+          md5sum dist/orwell.exe | tee dist/orwell.exe.md5
+
+      - name: 自检：产物必须带 AI 侧边栏
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          if ! strings -a dist/orwell.exe | grep -q "deepseek"; then
+            echo "产物里没有 deepseek，AI 侧边栏没进去，不发布"
+            exit 1
+          fi
+          echo "产物已含 AI 侧边栏（deepseek 端点字符串在）"
+
+      - name: 打安装包
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          mkdir -p dist
+          makensis -V2 -DAPPVER=$APP_VER -DBUILD_NO=$BUILD_NO installer/orwell.nsi
+          md5sum dist/orwell-setup-$APP_VER.exe | tee dist/orwell-setup.md5
+          echo "SIZE=$(stat -c%s dist/orwell-setup-$APP_VER.exe)" | tee -a dist/orwell-setup.md5
+          file dist/orwell-setup-$APP_VER.exe
+
+      - name: 作废旧版
+        if: steps.gate.outputs.skip == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for t in "$OLD_TAG" v0.1.0-beta.3 v0.1.0-beta.2 v0.1.0-beta.1 v1.0.0-alpha; do
+            gh release delete "$t" --yes --cleanup-tag 2>&1 || echo "$t 已不存在"
+          done
+
+      - name: 发新版
+        if: steps.gate.outputs.skip == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > /tmp/notes.md <<'EOF'
+          Rust Dev-C++ · Beta 0.5 build 5（AI 侧边栏，已校正自检判据）
+
+          beta.3 是空壳（git apply 拒收 -U0 补丁静默跳过），beta.4 折在最后一道自检上：拿常量名 AI_PANEL_W 去 exe 里 strings，release+strip 后符号名本来就不在二进制里，属于判据写错，不是代码坏。
+          本版两道闸：源码里断言 AI_PANEL_W，产物里断言 deepseek 接口字符串（这个是真留在二进制里的 UTF-8 字面量）。
+
+          AI 侧边栏（菜单“AI 助手”，Ctrl+I）：
+          - 右侧面板：对话记录 + 输入框 + 发送
+          - 传输走 WinINet（Win7 的 WinHTTP 不支持 SNI）
+          - OpenAI 兼容 chat/completions，默认 DeepSeek，orwell.cfg 里改：
+              AI_KEY=sk-xxx
+              AI_URL=https://api.deepseek.com/chat/completions
+              AI_MODEL=deepseek-chat
+          - 非流式；没配 AI_KEY 会在面板里直接告诉你怎...么配
+
+          Win7 前提：TLS 1.2（KB3140245 或 IE11）。仍未真机验证。
+          EOF
+          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.5 build 5（AI 侧边栏）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
+          gh release view "$NEW_TAG" --json assets -q '.assets[] | "\(.name) \(.size)"'
+
+      - name: 回写源码到 main
+        if: steps.gate.outputs.skip == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
+          b64=$(base64 -w0 src/main.rs)
+          jq -n --arg m "chore: 回写 Beta 0.5 源码（AI 侧边栏）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
+          gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
