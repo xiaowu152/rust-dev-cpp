@@ -1,6 +1,5 @@
-# 把 exe 弄进仓库 dist/（没有就现编），然后把它挂成 Release 资产。
-# 全程不依赖外部 CDN：只从源码编。
-# 幂等：dist/orwell.exe 已有就不编，Release 已有就不重建。
+# 把 exe 弄进仓库 dist/（源码比产物新就重编），然后把它挂成 Release 资产。
+# 不依赖外部 CDN：只从源码编。
 
 name: build-exe
 
@@ -21,16 +20,22 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: 拉仓库
+      - name: 拉仓库（要全历史，才比得了时间）
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: 仓库里已经有 exe 了吗
+      - name: 要不要重编
         id: check
         run: |
-          if [ -f dist/orwell.exe ]; then
-            echo "dist/orwell.exe 已存在，跳过编译"
+          EXE_TS=$(git log -1 --format=%ct -- dist/orwell.exe 2>/dev/null || echo 0)
+          SRC_TS=$(git log -1 --format=%ct -- src/ Cargo.toml 2>/dev/null || echo 0)
+          echo "exe=$EXE_TS src=$SRC_TS"
+          if [ -f dist/orwell.exe ] && [ "$EXE_TS" -gt "$SRC_TS" ]; then
+            echo "产物比源码新，跳过编译"
             echo "skip=1" >> "$GITHUB_OUTPUT"
           else
+            echo "需要重新编译（或产物不存在）"
             echo "skip=0" >> "$GITHUB_OUTPUT"
           fi
 
@@ -84,7 +89,7 @@ jobs:
           git commit -m "bin: orwell.exe alpha 0.1（Actions 构建产物） [skip ci]"
           git push
 
-      - name: 读取真实 MD5（刚从仓库拉或刚编的都走这步）
+      - name: 读取真实 MD5
         id: meta
         run: |
           MD5=$(md5sum dist/orwell.exe | cut -d' ' -f1)
@@ -107,8 +112,6 @@ jobs:
 
           第 2 批：错误行红底高亮 / 警告黄底 / 日志红字 / 点日志跳转
           目标平台 Windows 7 SP1 x64（PE32+，仅依赖系统自带 DLL）
-
-          非 Mini IDE，目标是把 Dev-C++ 5.11 的 59 个 Pascal 单元 / 37 个窗体逐模块重写完，当前只完成前两批。
           EOF
           gh release create "$RELEASE_TAG" \
             --title "$RELEASE_TAG · alpha 0.1 实验版" \
