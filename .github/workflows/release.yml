@@ -1,0 +1,125 @@
+# 发包：优先从 CDN 拉已打好的安装包，拉不到就在 CI 里现编。
+# 发新版同时作废旧版（删 release + 删 tag）。
+# 幂等：新 tag 已存在就直接退出。
+
+name: release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NEW_TAG: v0.1.0-alpha.2
+  OLD_TAG: v0.1.0-alpha.1
+  CDN_SETUP: https://aka.doubaocdn.com/s/4rU8oMUJhM
+  CDN_MD5: 3b753551cb680287341b46f08aecd38d
+  WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
+  WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 拉仓库
+        uses: actions/checkout@v4
+
+      - name: 新 tag 已存在就不干活
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$NEW_TAG" >/dev/null 2>&1; then
+            echo "$NEW_TAG 已存在，跳过"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 先试 CDN
+        if: steps.gate.outputs.skip == '0'
+        id: cdn
+        run: |
+          mkdir -p dist
+          ok=0
+          if curl -L --retry 3 --retry-delay 3 --max-time 900 -o /tmp/setup.exe "$CDN"; then
+            ACT=$(md5sum /tmp/setup.exe | cut -d' ' -f1)
+            echo "cdn md5=$ACT"
+            [ "$ACT" = "$CDN_MD5" ] && ok=1
+          fi
+          if [ "$ok" = "1" ]; then
+            cp /tmp/setup.exe dist/setup-src.exe
+            echo "got=cdn" >> "$GITHUB_OUTPUT"
+          else
+            echo "got=build" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 缓存 winlibs
+        if: steps.gate.outputs.skip == '0' && steps.cdn.outputs.got == 'build'
+        uses: actions/cache@v4
+        with:
+          path: /tmp/mingw.zip
+          key: winlibs-${{ env.WINLIBS_TAG }}
+
+      - name: 装 NSIS
+        if: steps.gate.outputs.skip == '0' && steps.cdn.outputs.got == 'build'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nsis unzip
+
+      - name: CI 里现编安装包
+        if: steps.gate.outputs.skip == '0' && steps.cdn.outputs.got == 'build'
+        run: |
+          if [ ! -s /tmp/mingw.zip ]; then
+            curl -L --retry 3 -o /tmp/mingw.zip "https://github.com/brechtsanders/winlibs_mingw/releases/download/$WINLIBS_TAG/$WINLIBS_ZIP"
+          fi
+          ls -l /tmp/mingw.zip
+          rm -rf payload && mkdir -p payload
+          unzip -q /tmp/mingw.zip -d payload
+          mv payload/mingw64 payload/toolchain
+          rm -rf payload/toolchain/share/doc payload/toolchain/doc
+          mkdir -p dist
+          cp /tmp/setup.exe dist/setup-src.exe 2>/dev/null || true
+          makensis -V2 installer/orwell.nsi
+          cp dist/orwell-setup-0.1.0-alpha.1.exe dist/setup-src.exe
+          rm -f dist/orwell-setup-0.1.0-alpha.1.exe
+
+      - name: 改名与校验
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          mv dist/setup-src.exe dist/orwell-setup-0.1.0-alpha.2.exe
+          md5sum dist/orwell-setup-0.1.0-alpha.2.exe | tee dist/orwell-setup.md5
+          echo "SIZE=$(stat -c%s dist/orwell-setup-0.1.0-alpha.2.exe)" | tee -a dist/orwell-setup.md5
+          file dist/orwell-setup-0.1.0-alpha.2.exe
+          ls -l dist
+
+      - name: 作废旧版 Release
+        if: steps.gate.outputs.skip == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete "$OLD_TAG" --yes --cleanup-tag 2>&1 || echo "旧 release 已不存在"
+          git ls-remote --tags origin | grep -q "refs/tags/$OLD_TAG" && git push --delete origin "$OLD_TAG" || true
+
+      - name: 发新版
+        if: steps.gate.outputs.skip == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > /tmp/notes.md <<'EOF'
+          Orwell Dev-C++ Rust 重写 · alpha 0.1 内部版本 2
+
+          - 错误行红底高亮 / 警告黄底 / 日志红字 / 点日志跳转
+          - 自带 MinGW-w64 GCC 工具链，安装器装完直接能编译
+          - 目标平台 Windows 7 SP1 x64
+          EOF
+          gh release create "$NEW_TAG" \
+            --title "$NEW_TAG · alpha 0.1 build 2" \
+            --notes-file /tmp/notes.md \
+            --prerelease \
+            dist/orwell.exe dist/orwell-setup-0.1.0-alpha.2.exe dist/orwell-setup.md5
+          gh release view "$NEW_TAG" --json url,assets -q '.url, (.assets[] | "\(.name) \(.size)")'
