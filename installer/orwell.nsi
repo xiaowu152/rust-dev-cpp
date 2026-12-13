@@ -1,11 +1,11 @@
-# Orwell Dev-C++ (Rust) —— NSIS 安装器
-# 打包 orwell.exe + MinGW-w64 GCC 工具链（toolchain\bin\gcc.exe）
+# Rust Dev-C++ —— NSIS 安装器
+# 打包 orwell.exe + MinGW-w64 工具链（含 gcc 与 g++）
 
 !ifndef APPVER
-  !define APPVER "0.1.0-beta.1"
+  !define APPVER "0.1.0-beta.2"
 !endif
 !ifndef BUILD_NO
-  !define BUILD_NO "1"
+  !define BUILD_NO "2"
 !endif
 
 Unicode true
@@ -14,14 +14,14 @@ Unicode true
 !include "LogicLib.nsh"
 !include "WinMessages.nsh"
 
-Name "Rust Dev-C++ Beta 0.1 (build ${BUILD_NO})"
+Name "Rust Dev-C++ Beta 0.2 (build ${BUILD_NO})"
 OutFile "../dist/orwell-setup-${APPVER}.exe"
 InstallDir "$PROGRAMFILES64\Rust Dev-C++ Beta"
 InstallDirRegKey HKLM "Software\OrwellDevCppRust" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
-SetCompressorDictSize 32
-BrandingText "Rust Dev-C++ Beta 0.1 build ${BUILD_NO}"
+SetCompressorDictSize 64
+BrandingText "Rust Dev-C++ Beta 0.2 build ${BUILD_NO}"
 ShowInstDetails show
 
 !define MUI_ABORTWARNING
@@ -38,11 +38,11 @@ ShowInstDetails show
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-VIProductVersion "0.1.0.1"
+VIProductVersion "0.1.0.2"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductName" "Rust Dev-C++"
-VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "0.1.0-beta build 1"
-VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "Rust Dev-C++ Beta 0.1 build ${BUILD_NO} Installer"
-VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileVersion" "0.1.0.1"
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "0.1.0-beta.2"
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "Rust Dev-C++ Beta 0.2 build ${BUILD_NO} Installer"
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileVersion" "0.1.0.2"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "LegalCopyright" "GPL-2.0"
 
 Section "MainProgram" SEC_APP
@@ -52,7 +52,7 @@ Section "MainProgram" SEC_APP
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKLM "Software\OrwellDevCppRust" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayName" "Rust Dev-C++ Beta 0.1 (build ${BUILD_NO})"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayName" "Rust Dev-C++ Beta 0.2 (build ${BUILD_NO})"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayVersion" "${APPVER}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "Publisher" "xiaowu152"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayIcon" "$INSTDIR\orwell.exe"
