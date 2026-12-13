@@ -16,10 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NEW_TAG: v0.1.0-beta.6
-  OLD_TAG: v0.1.0-beta.5
-  APP_VER: 0.1.0-beta.6
-  BUILD_NO: 6
+  NEW_TAG: v0.1.0-beta.7
+  OLD_TAG: v0.1.0-beta.6
+  APP_VER: 0.1.0-beta.7
+  BUILD_NO: 7
   WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
   WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
 
@@ -45,7 +45,7 @@ jobs:
       - name: 按需打补丁（用 patch 而不是 git apply）
         if: steps.gate.outputs.skip == '0'
         run: |
-          for p in patch-beta02 patch-ai patch-stream; do
+          for p in patch-beta02 patch-ai patch-stream patch-shell; do
             if [ -f "tools/$p.patch.gz.b64" ]; then
               base64 -d "tools/$p.patch.gz.b64" | gunzip > "/tmp/$p.patch"
               if patch -p1 --forward --dry-run -i "/tmp/$p.patch" >/dev/null 2>&1; then
@@ -60,6 +60,7 @@ jobs:
           grep -q "AI_PANEL_W" src/main.rs || { echo "AI 补丁未应用，终止构建"; exit 1; }
           grep -q "CXX ?= g++" src/main.rs || { echo "C++ 补丁未应用，终止构建"; exit 1; }
           grep -q "sse_delta" src/main.rs || { echo "流式补丁未应用，终止构建"; exit 1; }
+          grep -q "MENU_ITEMS" src/main.rs || { echo "5.11 外壳补丁未应用，终止构建"; exit 1; }
           echo "补丁层已确认"
 
       - name: 缓存 winlibs
@@ -140,7 +141,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for t in "$OLD_TAG" v0.1.0-beta.4 v0.1.0-beta.3 v0.1.0-beta.2 v0.1.0-beta.1 v1.0.0-alpha; do
+          for t in "$OLD_TAG" v0.1.0-beta.5 v0.1.0-beta.4 v0.1.0-beta.3 v0.1.0-beta.2 v0.1.0-beta.1 v1.0.0-alpha; do
             gh release delete "$t" --yes --cleanup-tag 2>&1 || echo "$t 已不存在"
           done
 
@@ -150,10 +151,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat > /tmp/notes.md <<'EOF'
-          Rust Dev-C++ · Beta 0.6 build 6（流式输出）
+          Rust Dev-C++ · Beta 0.7 build 7（5.11 外壳）
 
-          beta.5 是真装进 AI 的一版，但仍然是一次性吐完整段。本版改 SSE 流式：Accept: text/event-stream，按行读 data:，从 delta.content 抠增量，攒到 80 字或 50ms 刷一次 UI（Win7 上刷太勤会把 RichEdit 打死）。
-          不想流式就关：orwell.cfg 里写 AI_STREAM=0，退回一次性整段。
+          0.7 起界面按 Orwell Dev-C++ 5.11 的 MainMenu / main.dfm 重搭：客户区 999x680、字体 MS Sans Serif -11、顶部 56px 工具条带（8 组 33 个按钮 + 3 个下拉的原坐标）、左侧 193px 三页 Project/Classes/Debug、中间 SysTabControl 页签、底部 183px 六页 Compiler/Resource/Compile log/Debugging/Find results/Close、状态栏 4 段。
+          165 条菜单按原版逐项誊写，带原版快捷键（Ctrl+N/O/S/W、Alt+X…）。
 
           AI 侧边栏（菜单“AI 助手”，Ctrl+I）：
           - 右侧面板：对话记录 + 输入框 + 发送
@@ -166,7 +167,7 @@ jobs:
 
           Win7 前提：TLS 1.2（KB3140245 或 IE11）。仍未真机验证。
           EOF
-          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.6 build 6（流式输出）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
+          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.7 build 7（5.11 外壳）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
           gh release view "$NEW_TAG" --json assets -q '.assets[] | "\(.name) \(.size)"'
 
       - name: 回写源码到 main
@@ -176,5 +177,5 @@ jobs:
         run: |
           SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
           b64=$(base64 -w0 src/main.rs)
-          jq -n --arg m "chore: 回写 Beta 0.6 源码（流式输出）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
+          jq -n --arg m "chore: 回写 Beta 0.7 源码（5.11 外壳）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
           gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
