@@ -1,12 +1,12 @@
 // Orwell Dev-C++ —— Rust 重写 · 第 2 批
 // 新增：gcc 诊断解析 + 编辑区错误行红底高亮 + 警告行黄底 + 日志错误红字 + 点日志跳转
 // 控件全部换成 RICHEDIT20W（Win7 自带 riched20.dll），用 CHARFORMAT2W 的 CFM_BACKCOLOR 做行背景。
-// gcc 查找顺序：环境变量 ORWELL_GCC > 自身目录 toolchain\\bin\\gcc.exe（安装器带的）> PATH
 
 mod win;
 use win::*;
 
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -51,7 +51,12 @@ fn parse_diag(s: &str) -> Option<Diag> {
     if level == 0 {
         return None;
     }
-    Some(Diag { file, line, col, level })
+    Some(Diag {
+        file,
+        line,
+        col,
+        level,
+    })
 }
 
 fn basename(p: &str) -> String {
@@ -185,7 +190,7 @@ fn push_log(s: String, d: Option<Diag>) {
     }
 }
 
-/// 找编译器：环境变量 ORWELL_GCC > 自身目录 toolchain\\bin\\gcc.exe > PATH 里的 gcc
+/// 找编译器：环境变量 ORWELL_GCC > 自身目录下的 toolchain\bin\gcc.exe（安装器带的）> PATH 里的 gcc
 fn gcc_path() -> String {
     if let Ok(p) = std::env::var("ORWELL_GCC") {
         if !p.is_empty() {
@@ -201,6 +206,26 @@ fn gcc_path() -> String {
         }
     }
     "gcc".to_string()
+}
+
+/// 找 make：同目录 toolchain\bin\mingw32-make.exe > PATH
+fn make_path() -> String {
+    if let Ok(p) = std::env::var("ORWELL_MAKE") {
+        if !p.is_empty() {
+            return p;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for n in ["mingw32-make.exe", "make.exe"] {
+                let cand = dir.join("toolchain").join("bin").join(n);
+                if cand.exists() {
+                    return cand.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
+    "mingw32-make".to_string()
 }
 
 fn compile_async(src: Option<String>, run_after: bool) {
@@ -425,6 +450,8 @@ fn build_menu() -> HMENU {
         AppendMenuW(comp, MF_STRING, 12, wp(&w("编译并运行\tF11")));
         AppendMenuW(comp, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(comp, MF_STRING, 13, wp(&w("跳到第一个错误")));
+        AppendMenuW(comp, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(comp, MF_STRING, 14, wp(&w("用 Makefile 构建\tF12")));
         AppendMenuW(comp, MF_STRING, 20, wp(&w("清空日志")));
         AppendMenuW(mb, MF_POPUP, comp as usize, wp(&w("执行")));
         let help = CreatePopupMenu();
@@ -490,7 +517,6 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             let font = CreateFontW(
                 -14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wp(&w("Consolas")),
             );
-
             let edit = CreateWindowExW(
                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_BORDER,
                 wp(&w("RICHEDIT20W")),
@@ -524,6 +550,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             SendMessageW(status, WM_SETFONT, font as WPARAM, 1);
 
             CTX = Some(Ctx { hwnd: h, edit, log, status, prog });
+            // 子类化日志控件，接管点击
             LOG_OLD_PROC = SetWindowLongPtrW(log, GWLP_WNDPROC, log_subclass as isize);
             LOG_SUBCLASSED = true;
 
@@ -609,6 +636,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
                     compile_async(CUR_PATH.clone(), true);
                 }
                 13 => jump_first_error(),
+                14 => make_async(),
                 20 => {
                     if let Some(c) = &CTX {
                         SetWindowTextW(c.log, wp(&w("")));
@@ -635,6 +663,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
     }
 }
 
+// 把当前文件的所有诊断行涂色
 unsafe fn highlight_all_in_current() {
     let c = match &CTX {
         Some(c) => c,
@@ -651,6 +680,7 @@ unsafe fn highlight_all_in_current() {
             mark_line(c.edit, d.line as i32 - 1, back);
         }
     }
+    let _ = &c;
 }
 
 unsafe fn jump_first_error() {
@@ -668,6 +698,100 @@ unsafe fn jump_first_error() {
             return;
         }
     }
+}
+
+/// 在源文件所在目录跑 mingw32-make，输出照样进日志并参与错误高亮
+fn make_async() {
+    unsafe {
+        if let Some(c) = &CTX {
+            EnableWindow(c.hwnd, 0);
+            SendMessageW(c.prog, PBM_SETMARQUEE, 1, 0);
+            SendMessageW(c.log, WM_SETREDRAW, 0, 0);
+            SetWindowTextW(c.log, wp(&w("")));
+            SendMessageW(c.log, WM_SETREDRAW, 1, 0);
+            clear_highlights(c.edit);
+        }
+        LOG_MAP.clear();
+    }
+
+    let dir: PathBuf = match unsafe { CUR_PATH.clone() } {
+        Some(p) => match std::path::Path::new(&p).parent() {
+            Some(d) => d.to_path_buf(),
+            None => PathBuf::from("."),
+        },
+        None => {
+            log_now("[Make] 还没有源文件，先保存了再编");
+            return;
+        }
+    };
+
+    if !dir.join("Makefile").exists() && !dir.join("makefile").exists() {
+        log_now(&format!(
+            "[Make] {} 下找不到 Makefile / makefile",
+            dir.display()
+        ));
+        return;
+    }
+
+    let m = make_path();
+    log_now(&format!("[Make] {}  (工作目录 {})", m, dir.display()));
+    set_status("make 构建中...");
+
+    let hwnd = unsafe { CTX.as_ref().unwrap().hwnd };
+
+    std::thread::spawn(move || {
+        let mut cmd = Command::new(&m);
+        cmd.current_dir(&dir);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let mut readers = Vec::new();
+                if let Some(so) = child.stdout.take() {
+                    let h = hwnd;
+                    readers.push(std::thread::spawn(move || {
+                        for line in BufReader::new(so).lines().flatten() {
+                            let d = parse_diag(&line);
+                            push_log(line, d);
+                            unsafe { PostMessageW(h, WM_APP_LOG, 0, 0) };
+                        }
+                    }));
+                }
+                if let Some(se) = child.stderr.take() {
+                    let h = hwnd;
+                    readers.push(std::thread::spawn(move || {
+                        for line in BufReader::new(se).lines().flatten() {
+                            let d = parse_diag(&line);
+                            push_log(line, d);
+                            unsafe { PostMessageW(h, WM_APP_LOG, 0, 0) };
+                        }
+                    }));
+                }
+                let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+                for r in readers {
+                    let _ = r.join();
+                }
+                push_log(
+                    if code == 0 {
+                        "[Done] make 成功".to_string()
+                    } else {
+                        format!("[Error] make 失败，退出码 {code}")
+                    },
+                    None,
+                );
+                unsafe {
+                    PostMessageW(hwnd, WM_APP_LOG, 0, 0);
+                    PostMessageW(hwnd, WM_APP_DONE, code as usize, 0);
+                }
+            }
+            Err(e) => {
+                push_log(format!("[Fatal] 启动 make 失败: {e}"), None);
+                unsafe {
+                    PostMessageW(hwnd, WM_APP_LOG, 0, 0);
+                    PostMessageW(hwnd, WM_APP_DONE, 1, 0);
+                }
+            }
+        }
+    });
 }
 
 fn run_exe() {
