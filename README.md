@@ -1,33 +1,42 @@
+**⚠️ 实验版，没在真机 Win7 跑过。有 bug、有崩溃、编译失败、界面错位，直接开 Issue：https://github.com/xiaowu152/rust-dev-cpp/issues/new —— 你就是测试者，报上来我就改。**
+
 # Rust Dev-C++（Orwell Dev-C++ 的 Rust 全量重写）
 
-目标平台：**Win7 SP1 x64 / Win10 / Win11**（纯 Win32 API 手写 FFI，零外部 crate，不依赖任何 GUI 框架）。
+目标平台：**Win7 SP1 x64 / Win10 / Win11**。纯 Win32 API 手写 FFI，零外部 crate，不拉任何 GUI 框架。
 
-## 下载（当前正式版 1.0.0 alpha）
+当前版本：**Beta 0.2 build 2（C++ 实验版）**
 
-**直接从这里下，不用去 Release 页找：**
+## 下载
 
-- 安装包（自带 MinGW-w64 GCC + mingw32-make）：
-  https://github.com/xiaowu152/rust-dev-cpp/releases/download/v1.0.0-alpha/orwell-setup-1.0.0-alpha.exe
-  - 大小 **61,964,672 字节（59.1 MiB）**
-  - MD5 `973212ed47c79194145e4cd187a9567a`
-- 单文件主程序（工具链需自行准备）：
-  https://github.com/xiaowu152/rust-dev-cpp/releases/download/v1.0.0-alpha/orwell.exe
-  - 大小 **409,600 字节**
-  - MD5 `8128eadaf8c551fdda8827cede8c90aa`
+不要去 Release 页翻，直接点：
 
-装完桌面就有快捷方式，不需要再配任何环境变量（安装器会把 `toolchain\bin` 追加进系统 PATH）。
+- **安装包**（自带 MinGW-w64 gcc + g++ + mingw32-make）
+  https://github.com/xiaowu152/rust-dev-cpp/releases/download/v0.1.0-beta.2/orwell-setup-0.1.0-beta.2.exe
+  - **66,450,074 字节（63.4 MiB）**，MD5 `759f9d78ac25d4afd92b631f3c4ba790`
+- **单文件主程序**（不带工具链，需要你本机有 gcc/g++）
+  https://github.com/xiaowu152/rust-dev-cpp/releases/download/v0.1.0-beta.2/orwell.exe
+  - **411,136 字节**，MD5 `d6c9fd17f8263158529701d8274c9c21`
 
-## 1.0.0 alpha 功能
+装完桌面就有快捷方式，不用自己配 PATH（安装器会把 `toolchain\bin` 追加进系统环境变量）。
+
+## 功能
 
 - **标签页**：多文档切换，最多 9 页
 - **查找 / 替换**：独立弹窗，支持“全部替换”
-- **编译一律走 Makefile**：目录里没 Makefile 就自动生成，工程目录里的 `.c` 自动收进 `SRCS`
-- **orwell.cfg**：键值形式调 `CFLAGS` / `LDFLAGS`
+- **编译一律走 Makefile**：目录里没 Makefile 就自动生成；工程目录里 `.c` / `.cpp` / `.cc` / `.cxx` 自动收进 `SRCS`
+- **C++ 支持（本版新增，实验）**：工程里有 `.cpp` 时自动生成的 Makefile 改走 `g++`，`CXXFLAGS` 默认 `-std=gnu++17 -O2`，链接自动加 `-lstdc++`；纯 C 工程仍走 `gcc`
+- **orwell.cfg**：键值形式改 `CFLAGS` / `CXXFLAGS` / `LDFLAGS`
 - **编码**：读盘自动识别 BOM / UTF-8，否则按 GBK(CP936)；保存按原编码写回
 - **行号栏**跟随编辑区滚动同步
-- **C 语法高亮**：关键字蓝、字符串暗红、注释绿、数字紫；只改字色，不冲掉错误背景
-- **错误标记**：编译错误行淡红底、警告黄底；日志里红字/橙字；点日志任意一行跳源码并高亮
-- 日志区批量冻结后再刷，不会像原版 Dev-C++ 那样整框重画、进度条抽搽
+- **语法高亮**：关键字蓝、字符串暗红、注释绿、数字紫；只改字色，不冲掉错误背景
+- **错误标记**：错误行淡红底、警告黄底；日志红字/橙字；点日志任意一行跳源码并高亮
+- 日志区批量冻结再刷，不会像原版 Dev-C++ 那样整框重画、进度条抽搽
+
+## 已知限制（请先看再报 bug）
+
+- 从未在真机 Win7 上跑过，只在 Linux 端 `cargo check` + CI 交叉编译验证
+- C++ 代码路径只验证过“配方能出 PE”，没验证 Win7 下 `toolchain\bin\g++.exe` 实际行为
+- 工具链里没有 gfortran、gdb、cmake、C++ 以外的其他语言前端
 
 ## 自己编
 
@@ -40,7 +49,6 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ## 源码说明
 
-`src/main.rs` 是全部逻辑（约 1600 行），`src/win.rs` 是 Win32 FFI 声明。
-如果看到 `src/main.rs` 行数明显偏少，说明仓库还没同步完，可看 `tools/patch-1.0.patch.gz.b64`（CI 用它把 alpha.7 基线打成 1.0）。
+`src/main.rs` 是全部逻辑（约 1650 行），`src/win.rs` 是 Win32 FFI 声明。历史补丁在 `tools/` 下。
 
 许可证：GPL-2.0（与 Orwell Dev-C++ 一致）。
