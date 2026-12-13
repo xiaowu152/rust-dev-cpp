@@ -1,6 +1,6 @@
-# 在 GitHub 的机器上把源码交叉编成 Win7 可用的 PE32+，然后提交进仓库 dist/。
-# 编完一次就完事：dist/orwell.exe 已存在就不再跑。
-# 同时把 MD5 与导入表检查写死成闸门，不合格不上传。
+# 把 exe 弄进仓库 dist/（没有就现编），然后把它挂成 Release 资产。
+# 全程不依赖外部 CDN：只从源码编。
+# 幂等：dist/orwell.exe 已有就不编，Release 已有就不重建。
 
 name: build-exe
 
@@ -15,6 +15,7 @@ permissions:
 
 env:
   CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+  RELEASE_TAG: v0.1.0-alpha.1
 
 jobs:
   build:
@@ -23,11 +24,11 @@ jobs:
       - name: 拉仓库
         uses: actions/checkout@v4
 
-      - name: 已有就不重复跑
+      - name: 仓库里已经有 exe 了吗
         id: check
         run: |
           if [ -f dist/orwell.exe ]; then
-            echo "dist/orwell.exe 已存在，跳过"
+            echo "dist/orwell.exe 已存在，跳过编译"
             echo "skip=1" >> "$GITHUB_OUTPUT"
           else
             echo "skip=0" >> "$GITHUB_OUTPUT"
@@ -66,7 +67,7 @@ jobs:
           fi
           echo "依赖都在 Win7 自带范围内"
 
-      - name: 闸门二：产 PE32+
+      - name: 闸门二：产 PE32+ 并算 MD5
         if: steps.check.outputs.skip == '0'
         run: |
           file dist/orwell.exe
@@ -82,3 +83,36 @@ jobs:
           git add dist/orwell.exe dist/orwell.exe.md5
           git commit -m "bin: orwell.exe alpha 0.1（Actions 构建产物） [skip ci]"
           git push
+
+      - name: 读取真实 MD5（刚从仓库拉或刚编的都走这步）
+        id: meta
+        run: |
+          MD5=$(md5sum dist/orwell.exe | cut -d' ' -f1)
+          SIZE=$(stat -c%s dist/orwell.exe)
+          echo "md5=$MD5" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "md5=$MD5 size=$SIZE"
+
+      - name: 挂 Release（已存在就跳过）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG 已存在，不重建"
+            gh release view "$RELEASE_TAG" --json url,assets -q '.url'
+            exit 0
+          fi
+          cat > /tmp/notes.md <<'EOF'
+          Orwell Dev-C++ Rust 重写 · alpha 0.1 实验版
+
+          第 2 批：错误行红底高亮 / 警告黄底 / 日志红字 / 点日志跳转
+          目标平台 Windows 7 SP1 x64（PE32+，仅依赖系统自带 DLL）
+
+          非 Mini IDE，目标是把 Dev-C++ 5.11 的 59 个 Pascal 单元 / 37 个窗体逐模块重写完，当前只完成前两批。
+          EOF
+          gh release create "$RELEASE_TAG" \
+            --title "$RELEASE_TAG · alpha 0.1 实验版" \
+            --notes-file /tmp/notes.md \
+            --prerelease \
+            dist/orwell.exe dist/orwell.exe.md5
+          gh release view "$RELEASE_TAG" --json url,assets -q '.url'
