@@ -1,6 +1,5 @@
 # Orwell Dev-C++ (Rust) —— NSIS 安装器
 # 打包 orwell.exe + MinGW-w64 GCC 工具链（toolchain\bin\gcc.exe）
-# 程序自己会在同目录找 toolchain\bin\gcc.exe。
 
 Unicode true
 
@@ -20,7 +19,7 @@ ShowInstDetails show
 
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\orwell.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "立即启动 Orwell Dev-C++ (Rust)"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Orwell Dev-C++ (Rust)"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -34,10 +33,10 @@ ShowInstDetails show
 
 VIProductVersion "0.1.0.1"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductName" "Orwell Dev-C++ (Rust)"
-VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "Orwell Dev-C++ Rust 重写 安装器"
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "Orwell Dev-C++ Rust Installer"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "LegalCopyright" "GPL-2.0"
 
-Section "主程序 Orwell Dev-C++ (Rust)" SEC_APP
+Section "MainProgram" SEC_APP
   SectionIn RO
   SetOutPath "$INSTDIR"
   File "../dist/orwell.exe"
@@ -57,15 +56,14 @@ Section "主程序 Orwell Dev-C++ (Rust)" SEC_APP
   CreateShortCut "$DESKTOP\Orwell Dev-C++.lnk" "$INSTDIR\orwell.exe"
 SectionEnd
 
-Section "MinGW-w64 GCC 工具链（必需）" SEC_MINGW
+Section "MinGWw64" SEC_MINGW
   SectionIn RO
   SetOutPath "$INSTDIR\toolchain"
   File /r "../payload/toolchain/*.*"
 
   IfFileExists "$INSTDIR\toolchain\bin\gcc.exe" toolchainOK toolchainBad
   toolchainBad:
-    MessageBox MB_ICONEXCLAMATION|MB_OK "警告：工具链没落到位，orwell.exe 会找不到 gcc。$$
-安装目录：$INSTDIR"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Warning: toolchain missing, orwell.exe will not find gcc."
   toolchainOK:
 
   ReadRegStr $0 HKLM "Software\OrwellDevCppRust" "PathAdded"
