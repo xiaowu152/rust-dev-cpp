@@ -80,7 +80,8 @@ const WM_APP_AI: u32 = WM_USER + 105;
 const SW_HIDE: i32 = 0;
 const AI_PANEL_W: i32 = 330;
 static mut AI_SHOWN: bool = false;
-static AI_QUEUE: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+// (文本, 颜色, 是否断行)；流式增量断行为 false
+static AI_QUEUE: Mutex<Vec<(String, u32, bool)>> = Mutex::new(Vec::new());
 
 static mut CTX: Option<Ctx> = None;
 static mut CUR_PATH: Option<String> = None;
@@ -320,6 +321,18 @@ unsafe fn append_log(h: HWND, line: &str, color: u32, back: u32) {
     let mask = CFM_COLOR | CFM_BACKCOLOR;
     set_fmt(h, -1, -1, mask, color, back);
     let ws = w(&format!("{line}\r\n"));
+    SendMessageW(h, EM_REPLACESEL, 0, ws.as_ptr() as LPARAM);
+    SendMessageW(h, EM_SCROLLCARET, 0, 0);
+}
+
+/// 流式增量：不补 \r\n，保持光标在同一行
+unsafe fn append_raw(h: HWND, text: &str, color: u32) {
+    if text.is_empty() {
+        return;
+    }
+    SendMessageW(h, EM_SETSEL, -1isize as WPARAM, -1 as LPARAM);
+    set_fmt(h, -1, -1, CFM_COLOR, color, RGB_WHITE);
+    let ws = w(text);
     SendMessageW(h, EM_REPLACESEL, 0, ws.as_ptr() as LPARAM);
     SendMessageW(h, EM_SCROLLCARET, 0, 0);
 }
@@ -1328,7 +1341,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             0
         }
         WM_APP_AI => {
-            let items: Vec<(String, u32)> = {
+            let items: Vec<(String, u32, bool)> = {
                 let mut q = AI_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
                 let v = q.clone();
                 q.clear();
@@ -1337,8 +1350,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             unsafe {
                 if let Some(c) = &CTX {
                     SendMessageW(c.ai_log, WM_SETREDRAW, 0, 0);
-                    for (t, col) in items {
-                        append_log(c.ai_log, &t, col, RGB_WHITE);
+                    for (t, col, nl) in items {
+                        if nl {
+                            append_log(c.ai_log, &t, col, RGB_WHITE);
+                        } else {
+                            append_raw(c.ai_log, &t, col);
+                        }
                     }
                     SendMessageW(c.ai_log, WM_SETREDRAW, 1, 0);
                     InvalidateRect(c.ai_log, std::ptr::null(), 0);
@@ -1812,8 +1829,13 @@ fn json_extract_content(raw: &str) -> Option<String> {
     Some(s)
 }
 
-/// POST 一段 JSON，返回响应体（UTF-8 尽力解码）
-fn http_post_json(url: &str, headers: &str, body: &[u8]) -> Result<String, String> {
+/// POST 一段 JSON；SSE 流式逐行回调 on_line（返回 false 即中止读取），返回整段原始文本
+fn http_post_json(
+    url: &str,
+    headers: &str,
+    body: &[u8],
+    on_line: &mut dyn FnMut(&str) -> bool,
+) -> Result<String, String> {
     let secure = url.starts_with("https://");
     let rest = url
         .trim_start_matches("https://")
@@ -1877,6 +1899,9 @@ fn http_post_json(url: &str, headers: &str, body: &[u8]) -> Result<String, Strin
             b.len() as i32,
         );
         let mut out: Vec<u8> = Vec::new();
+        let mut raw = String::new();
+        let mut pending: Vec<u8> = Vec::new();
+        let mut keep_going = true;
         if ok != 0 {
             loop {
                 let mut rd: u32 = 0;
@@ -1890,10 +1915,33 @@ fn http_post_json(url: &str, headers: &str, body: &[u8]) -> Result<String, Strin
                 if r == 0 || rd == 0 {
                     break;
                 }
-                out.extend_from_slice(&buf[..rd as usize]);
-                if out.len() > 4 * 1024 * 1024 {
+                let got = &buf[..rd as usize];
+                out.extend_from_slice(got);
+                if raw.len() < 1024 * 1024 {
+                    raw.push_str(&String::from_utf8_lossy(got));
+                }
+                pending.extend_from_slice(got);
+                // 只解码完整的行，避免把一个 UTF-8 字符切两半
+                if let Some(pos) = pending.iter().rposition(|&b| b == b'\n') {
+                    let complete: Vec<u8> = pending[..=pos].to_vec();
+                    pending.drain(..=pos);
+                    let s = String::from_utf8_lossy(&complete).to_string();
+                    for line in s.lines() {
+                        if !on_line(line) {
+                            keep_going = false;
+                            break;
+                        }
+                    }
+                }
+                if !keep_going || out.len() > 4 * 1024 * 1024 {
                     break;
                 }
+            }
+        }
+        if keep_going && !pending.is_empty() {
+            let s = String::from_utf8_lossy(&pending).to_string();
+            for line in s.lines() {
+                let _ = on_line(line);
             }
         }
         InternetCloseHandle(req);
@@ -1902,7 +1950,11 @@ fn http_post_json(url: &str, headers: &str, body: &[u8]) -> Result<String, Strin
         if ok == 0 {
             return Err(format!("发送失败 err={}（Win7 请确认已装 TLS1.2 更新 KB3140245）", GetLastError()));
         }
-        let text = String::from_utf8_lossy(&out).to_string();
+        let text = if raw.trim().is_empty() {
+            String::from_utf8_lossy(&out).to_string()
+        } else {
+            raw
+        };
         if text.trim().is_empty() {
             return Err("服务器返回空（检查 AI_KEY / AI_URL）".to_string());
         }
@@ -1918,7 +1970,63 @@ unsafe fn ai_line(text: &str, color: u32) {
 
 fn ai_push(text: String, color: u32) {
     let mut q = AI_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    q.push((text, color));
+    q.push((text, color, true));
+}
+
+/// 流式增量：不换行，直接续在同一行
+fn ai_push_raw(text: String, color: u32) {
+    if text.is_empty() {
+        return;
+    }
+    let mut q = AI_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.push((text, color, false));
+}
+
+/// 关一行（流式结束后用）
+fn ai_push_eol() {
+    let mut q = AI_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.push((String::new(), RGB_WHITE, true));
+}
+
+/// 从一条 SSE 里的 "content":"..." 抠增量文本
+fn sse_delta(line: &str) -> Option<String> {
+    let t = line.trim();
+    if !t.starts_with("data:") {
+        return None;
+    }
+    let payload = t.trim_start_matches("data:").trim();
+    if payload == "[DONE]" {
+        return None;
+    }
+    let key = "\"content\":\"";
+    let start = payload.find(key)? + key.len();
+    let rest = &payload[start..];
+    let mut s = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(s),
+            '\\' => match chars.next()? {
+                'n' => s.push('\n'),
+                't' => s.push('\t'),
+                'r' => s.push('\r'),
+                '"' => s.push('"'),
+                '\\' => s.push('\\'),
+                '/' => s.push('/'),
+                'u' => {
+                    let h: String = chars.by_ref().take(4).collect();
+                    if let Ok(v) = u32::from_str_radix(&h, 16) {
+                        if let Some(ch) = char::from_u32(v) {
+                            s.push(ch);
+                        }
+                    }
+                }
+                other => s.push(other),
+            },
+            _ => s.push(c),
+        }
+    }
+    Some(s)
 }
 
 /// 点“发送”：把输入框内容丢给模型
@@ -1934,7 +2042,7 @@ fn send_ai() {
         }
         ai_line(&format!("你: {q}"), 0x0080_0000);
         SetWindowTextW(c.ai_in, wp(&w("")));
-        ai_line("AI: ...", 0x0080_8080);
+        ai_line("AI:", 0x0080_8080);
         let hwnd = c.hwnd;
         std::thread::spawn(move || {
             let key = read_cfg("AI_KEY", "");
@@ -1948,25 +2056,69 @@ fn send_ai() {
             }
             let url = read_cfg("AI_URL", "https://api.deepseek.com/chat/completions");
             let model = read_cfg("AI_MODEL", "deepseek-chat");
+            let stream_on = read_cfg("AI_STREAM", "1");
+            let stream_on = !(stream_on == "0" || stream_on.eq_ignore_ascii_case("false"));
             let body = format!(
-                "{{\"model\":\"{}\",\"stream\":false,\"messages\":[{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
+                "{{\"model\":\"{}\",\"stream\":{},\"messages\":[{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
                 json_escape(&model),
+                if stream_on { "true" } else { "false" },
                 json_escape(&q)
             );
             let headers = format!(
-                "Content-Type: application/json\r\nAuthorization: Bearer {}\r\n",
+                "Content-Type: application/json\r\nAuthorization: Bearer {}\r\nAccept: text/event-stream\r\n",
                 key
             );
-            let res = http_post_json(&url, &headers, body.as_bytes());
-            match res {
-                Ok(raw) => match json_extract_content(&raw) {
-                    Some(t) => ai_push(format!("AI:\n{t}"), 0x0000_0000),
-                    None => {
-                        let head: String = raw.chars().take(400).collect();
-                        ai_push(format!("AI: 解析失败，原文前 400 字:\n{head}"), RGB_ORANGE);
+            if stream_on {
+                let mut got = false;
+                let mut buf = String::new();
+                let mut last_push = std::time::Instant::now();
+                let res = http_post_json(&url, &headers, body.as_bytes(), &mut |line| {
+                    if let Some(d) = sse_delta(line) {
+                        if !d.is_empty() {
+                            got = true;
+                            buf.push_str(&d);
+                            // 攒到 80 字或 50ms 再刷一次，Win7 上别把 UI 打死
+                            if buf.len() >= 80 || last_push.elapsed().as_millis() >= 50 {
+                                ai_push_raw(buf.clone(), 0x0000_0000);
+                                PostMessageW(hwnd, WM_APP_AI, 0, 0);
+                                buf.clear();
+                                last_push = std::time::Instant::now();
+                            }
+                        }
                     }
-                },
-                Err(e) => ai_push(format!("AI: {e}"), RGB_RED),
+                    true
+                });
+                if !buf.is_empty() {
+                    ai_push_raw(buf, 0x0000_0000);
+                }
+                match res {
+                    Ok(rawtext) => {
+                        if got {
+                            ai_push_eol();
+                        } else {
+                            let head: String = rawtext.chars().take(400).collect();
+                            ai_push(
+                                format!("AI: 没收到流式增量，原文前 400 字:\n{head}"),
+                                0x0000_0000,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        ai_push(format!("AI: {e}"), RGB_RED);
+                    }
+                }
+            } else {
+                let res = http_post_json(&url, &headers, body.as_bytes(), &mut |_| true);
+                match res {
+                    Ok(raw) => match json_extract_content(&raw) {
+                        Some(t) => ai_push(format!("AI:\n{t}"), 0x0000_0000),
+                        None => {
+                            let head: String = raw.chars().take(400).collect();
+                            ai_push(format!("AI: 解析失败，原文前 400 字:\n{head}"), RGB_ORANGE);
+                        }
+                    },
+                    Err(e) => ai_push(format!("AI: {e}"), RGB_RED),
+                }
             }
             PostMessageW(hwnd, WM_APP_AI, 0, 0);
         });
