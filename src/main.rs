@@ -1,8 +1,6 @@
-// Orwell Dev-C++ —— Rust 重写 · 第 4 批
-// 新增：左侧行号栏（与编辑区滚动同步）+ C 语法高亮（只改字色，保留错误行红底）
-// 第 3 批：编译一律走 Makefile —— 目录没 Makefile 就自动生成，单文件也跑 mingw32-make。
-// 控件全部换成 RICHEDIT20W（Win7 自带 riched20.dll），用 CHARFORMAT2W 的 CFM_BACKCOLOR 做行背景。
-
+// Orwell Dev-C++ —— Rust 重写 · 1.0 alpha
+// 标签页 / 查找替换 / 工程自动收源 / GBK-UTF8 编码 / Makefile 编译 / 行号 + 语法高亮 / 报错红底跳转
+// Win32 原生 + RICHEDIT20W，目标 Win7 SP1 + MinGW-w64
 mod win;
 use win::*;
 
@@ -82,6 +80,193 @@ static mut LOG_MAP: Vec<Option<Diag>> = Vec::new();
 static mut LOG_SUBCLASSED: bool = false;
 
 static QUEUE: Mutex<Vec<(String, Option<Diag>)>> = Mutex::new(Vec::new());
+
+// ---------------- 编码（GBK 936 / UTF-8） ----------------
+#[link(name = "kernel32")]
+extern "system" {
+    fn MultiByteToWideChar(cp: u32, flags: u32, s: *const u8, cb: i32, out: *mut u16, cch: i32) -> i32;
+    fn WideCharToMultiByte(cp: u32, flags: u32, s: *const u16, cch: i32, out: *mut u8, cb: i32, def: *const u8, used: *mut i32) -> i32;
+}
+
+fn cp936_to_str(b: &[u8]) -> String {
+    if b.is_empty() {
+        return String::new();
+    }
+    unsafe {
+        let n = MultiByteToWideChar(936, 0, b.as_ptr(), b.len() as i32, std::ptr::null_mut(), 0);
+        if n <= 0 {
+            return String::new();
+        }
+        let mut w = vec![0u16; n as usize];
+        MultiByteToWideChar(936, 0, b.as_ptr(), b.len() as i32, w.as_mut_ptr(), n);
+        String::from_utf16_lossy(&w)
+    }
+}
+
+fn str_to_cp936(s: &str) -> Vec<u8> {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    unsafe {
+        let n = WideCharToMultiByte(936, 0, w.as_ptr(), w.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut());
+        if n <= 0 {
+            return s.as_bytes().to_vec();
+        }
+        let mut o = vec![0u8; n as usize];
+        WideCharToMultiByte(936, 0, w.as_ptr(), w.len() as i32, o.as_mut_ptr(), n, std::ptr::null(), std::ptr::null_mut());
+        o
+    }
+}
+
+/// 编译器输出的一行：合法 UTF-8 直接用，否则按 GBK 解
+fn bytes_to_str(b: &[u8]) -> String {
+    match std::str::from_utf8(b) {
+        Ok(x) => x.to_string(),
+        Err(_) => cp936_to_str(b),
+    }
+}
+
+fn decode_file(path: &str) -> std::io::Result<(String, u16)> {
+    let b = std::fs::read(path)?;
+    if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Ok((String::from_utf8_lossy(&b[3..]).to_string(), 0));
+    }
+    match std::str::from_utf8(&b) {
+        Ok(x) => Ok((x.to_string(), 0)),
+        Err(_) => Ok((cp936_to_str(&b), 936)),
+    }
+}
+
+fn encode_save(path: &str, text: &str, enc: u16) -> std::io::Result<()> {
+    if enc == 0 {
+        std::fs::write(path, text)
+    } else {
+        std::fs::write(path, str_to_cp936(text))
+    }
+}
+
+// ---------------- 文档 / 标签页 ----------------
+struct Doc {
+    path: Option<String>,
+    text: String,
+    enc: u16,
+}
+
+static mut DOCS: Vec<Doc> = Vec::new();
+static mut ACTIVE: usize = 0;
+static mut TAB_BTNS: Vec<HWND> = Vec::new();
+static mut FIND_HWND: HWND = 0;
+static mut FIND_IN: HWND = 0;
+static mut FIND_OUT: HWND = 0;
+
+const TAB_BTN_BASE: usize = 200;
+const MAX_TABS: usize = 9;
+
+fn title_of(d: &Doc) -> String {
+    match &d.path {
+        Some(p) => basename(p),
+        None => "未命名".to_string(),
+    }
+}
+
+fn stash_active() {
+    unsafe {
+        if let Some(c) = &CTX {
+            if ACTIVE < DOCS.len() {
+                DOCS[ACTIVE].text = get_edit_text(c.edit);
+            }
+        }
+    }
+}
+
+fn update_title() {
+    unsafe {
+        if let Some(c) = &CTX {
+            let t = match DOCS.get(ACTIVE) {
+                Some(d) => format!("{} - Orwell Dev-C++ (Rust)", title_of(d)),
+                None => "Orwell Dev-C++ (Rust)".to_string(),
+            };
+            SetWindowTextW(c.hwnd, wp(&w(&t)));
+        }
+    }
+}
+
+fn load_active() {
+    unsafe {
+        if let Some(c) = &CTX {
+            let t = DOCS.get(ACTIVE).map(|d| d.text.clone()).unwrap_or_default();
+            set_edit_text(c.edit, &t);
+            CUR_PATH = DOCS.get(ACTIVE).and_then(|d| d.path.clone());
+            GUTTER_LINES = -1;
+            refresh_gutter();
+            highlight_syntax();
+            let st = match CUR_PATH.clone() {
+                Some(p) => p,
+                None => "未命名".to_string(),
+            };
+            set_status(&st);
+            update_title();
+        }
+    }
+}
+
+fn switch_to(i: usize) {
+    unsafe {
+        if i >= DOCS.len() || i == ACTIVE {
+            return;
+        }
+        stash_active();
+        ACTIVE = i;
+        load_active();
+        rebuild_tabs();
+    }
+}
+
+fn rebuild_tabs() {
+    unsafe {
+        for h in TAB_BTNS.iter() {
+            DestroyWindow(*h);
+        }
+        TAB_BTNS.clear();
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let mut x: i32 = 4;
+        for i in 0..DOCS.len() {
+            let mut label = title_of(&DOCS[i]);
+            if i == ACTIVE {
+                label = format!("* {label}");
+            }
+            let h = CreateWindowExW(
+                0,
+                wp(&w("BUTTON")),
+                wp(&w(&label)),
+                WS_CHILD | WS_VISIBLE,
+                x, 2, 132, 24, c.hwnd, (TAB_BTN_BASE + i) as isize, hinst, std::ptr::null_mut(),
+            );
+            TAB_BTNS.push(h);
+            x += 136;
+        }
+        layout(c.hwnd);
+    }
+}
+
+fn new_doc() {
+    unsafe {
+        stash_active();
+        if DOCS.len() >= MAX_TABS {
+            log_now("[Tab] 标签太多，先存盘清空");
+            return;
+        }
+        DOCS.push(Doc { path: None, text: String::new(), enc: 0 });
+        ACTIVE = DOCS.len() - 1;
+        load_active();
+        rebuild_tabs();
+        if let Some(c) = &CTX {
+            SetFocus(c.edit);
+        }
+    }
+}
 
 // ---------------- 文本 ----------------
 fn get_edit_text(h: HWND) -> String {
@@ -230,14 +415,67 @@ fn make_path() -> String {
     "mingw32-make".to_string()
 }
 
-/// 没有 Makefile 就自动生成一个：单文件也走 make
+fn cfg_path() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.to_path_buf()))
+        .map(|d| d.join("orwell.cfg").to_string_lossy().to_string())
+        .unwrap_or_else(|| "orwell.cfg".to_string())
+}
+
+/// 从 orwell.cfg 读一个键（key=value，只认行首）
+fn read_cfg(name: &str, dflt: &str) -> String {
+    if let Ok(t) = std::fs::read_to_string(cfg_path()) {
+        for line in t.lines() {
+            let l = line.trim();
+            if l.starts_with('#') || l.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = l.split_once('=') {
+                if k.trim() == name {
+                    return v.trim().to_string();
+                }
+            }
+        }
+    }
+    dflt.to_string()
+}
+
+/// 工程自动收源：目录里所有 .c 都进 SRCS，一个都没有就用当前文件
+fn collect_srcs(dir: &std::path::Path, cur: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let is_c = p
+                .extension()
+                .map(|x| x.eq_ignore_ascii_case("c"))
+                .unwrap_or(false);
+            if is_c {
+                if let Some(n) = p.file_name() {
+                    v.push(n.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    v.sort();
+    if v.is_empty() {
+        v.push(cur.to_string());
+    }
+    v
+}
+
+/// 没有 Makefile 就自动生成一个（SRCS 收全目录 .c，CFLAGS 读 orwell.cfg）
 fn ensure_makefile(dir: &std::path::Path, src_name: &str, target: &str) -> Result<bool, String> {
     let mk = dir.join("Makefile");
     if mk.exists() {
         return Ok(false);
     }
+    let cflags = read_cfg("CFLAGS", "-std=gnu99 -O2");
+    let ldflags = read_cfg("LDFLAGS", "");
+    let srcs = collect_srcs(dir, src_name).join(" ");
     let text = format!(
-        "# 由 Orwell Dev-C++ 自动生成\nCC ?= gcc\nCFLAGS := -std=gnu99 -O2\nTARGET := {target}\nSRCS := {src_name}\n\nall: $(TARGET)\n\n$(TARGET): $(SRCS)\n\t$(CC) $(CFLAGS) -o $@ $^\n\nclean:\n\trm -f $(TARGET) *.o\n"
+        "# 由 Orwell Dev-C++ 自动生成\n# 只生成一次；要改就改这个文件，或改 orwell.cfg\nCC ?= gcc\nCFLAGS := {cflags}\nLDFLAGS := {ldflags}\nTARGET := {target}\nSRCS := {srcs}\n\nall: $(TARGET)\n\n$(TARGET): $(SRCS)\n\t$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)\n\nclean:\n\trm -f $(TARGET) *.o\n"
     );
     std::fs::write(&mk, text).map_err(|e| format!("写 Makefile 失败: {e}"))?;
     Ok(true)
@@ -269,20 +507,44 @@ fn run_make(dir: PathBuf) {
                 if let Some(so) = child.stdout.take() {
                     let h = hwnd;
                     readers.push(std::thread::spawn(move || {
-                        for line in BufReader::new(so).lines().flatten() {
-                            let d = parse_diag(&line);
-                            push_log(line, d);
-                            unsafe { PostMessageW(h, WM_APP_LOG, 0, 0) };
+                        let mut rd = BufReader::new(so);
+                        loop {
+                            let mut buf: Vec<u8> = Vec::new();
+                            match rd.read_until(b'\n', &mut buf) {
+                                Ok(0) => break,
+                                Ok(_) => {
+                                    while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
+                                        buf.pop();
+                                    }
+                                    let line = bytes_to_str(&buf);
+                                    let d = parse_diag(&line);
+                                    push_log(line, d);
+                                    unsafe { PostMessageW(h, WM_APP_LOG, 0, 0) };
+                                }
+                                Err(_) => break,
+                            }
                         }
                     }));
                 }
                 if let Some(se) = child.stderr.take() {
                     let h = hwnd;
                     readers.push(std::thread::spawn(move || {
-                        for line in BufReader::new(se).lines().flatten() {
-                            let d = parse_diag(&line);
-                            push_log(line, d);
-                            unsafe { PostMessageW(h, WM_APP_LOG, 0, 0) };
+                        let mut rd = BufReader::new(se);
+                        loop {
+                            let mut buf: Vec<u8> = Vec::new();
+                            match rd.read_until(b'\n', &mut buf) {
+                                Ok(0) => break,
+                                Ok(_) => {
+                                    while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
+                                        buf.pop();
+                                    }
+                                    let line = bytes_to_str(&buf);
+                                    let d = parse_diag(&line);
+                                    push_log(line, d);
+                                    unsafe { PostMessageW(h, WM_APP_LOG, 0, 0) };
+                                }
+                                Err(_) => break,
+                            }
                         }
                     }));
                 }
@@ -409,15 +671,18 @@ fn open_file() {
         let path = String::from_utf16_lossy(
             &buf.iter().take_while(|&&c| c != 0).cloned().collect::<Vec<u16>>(),
         );
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                set_edit_text(CTX.as_ref().unwrap().edit, &text);
-                CUR_PATH = Some(path.clone());
-                set_status(&path);
-                log_now(&format!("[Open] {path}"));
-                highlight_syntax();
-                GUTTER_LINES = -1;
-                refresh_gutter();
+        match decode_file(&path) {
+            Ok((text, enc)) => {
+                stash_active();
+                if DOCS.len() >= MAX_TABS {
+                    log_now("[Tab] 标签太多，先存盘清空");
+                    return;
+                }
+                DOCS.push(Doc { path: Some(path.clone()), text, enc });
+                ACTIVE = DOCS.len() - 1;
+                load_active();
+                rebuild_tabs();
+                log_now(&format!("[Open] {path}  enc={}", if enc == 0 { "utf8" } else { "gbk" }));
             }
             Err(e) => {
                 MessageBoxW(
@@ -476,7 +741,8 @@ fn save_file(force_dialog: bool) {
         }
         let p = path.unwrap();
         let text = get_edit_text(CTX.as_ref().unwrap().edit);
-        if let Err(e) = std::fs::write(&p, text) {
+        let enc = DOCS.get(ACTIVE).map(|d| d.enc).unwrap_or(0);
+        if let Err(e) = encode_save(&p, &text, enc) {
             MessageBoxW(
                 hwnd,
                 wp(&w(&format!("保存失败:\r\n{e}"))),
@@ -485,7 +751,13 @@ fn save_file(force_dialog: bool) {
             );
         } else {
             CUR_PATH = Some(p.clone());
+            if let Some(d) = DOCS.get_mut(ACTIVE) {
+                d.path = Some(p.clone());
+                d.text = text.clone();
+            }
             set_status(&p);
+            update_title();
+            rebuild_tabs();
             log_now(&format!("[Save] {p}"));
         }
     }
@@ -501,6 +773,8 @@ fn build_menu() -> HMENU {
         AppendMenuW(file, MF_STRING, 3, wp(&w("保存\tCtrl+S")));
         AppendMenuW(file, MF_STRING, 4, wp(&w("另存为...")));
         AppendMenuW(file, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(file, MF_STRING, 5, wp(&w("查找 / 替换...")));
+        AppendMenuW(file, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(file, MF_STRING, 99, wp(&w("退出")));
         AppendMenuW(mb, MF_POPUP, file as usize, wp(&w("文件")));
         let comp = CreatePopupMenu();
@@ -514,6 +788,7 @@ fn build_menu() -> HMENU {
         AppendMenuW(comp, MF_STRING, 20, wp(&w("清空日志")));
         AppendMenuW(mb, MF_POPUP, comp as usize, wp(&w("执行")));
         let help = CreatePopupMenu();
+        AppendMenuW(help, MF_STRING, 60, wp(&w("编译选项 (orwell.cfg)")));
         AppendMenuW(help, MF_STRING, 30, wp(&w("关于")));
         AppendMenuW(mb, MF_POPUP, help as usize, wp(&w("帮助")));
         mb
@@ -534,8 +809,9 @@ fn layout(hwnd: HWND) {
         let status_h = 24;
         let log_h = (ch as f32 * 0.32) as i32;
         let edit_h = ch - status_h - log_h - 8;
-        SetWindowPos(c.gutter, 0, 4, 4, 42, edit_h, 0);
-        SetWindowPos(c.edit, 0, 50, 4, cw - 54, edit_h, 0);
+        let tab_h = 28;
+        SetWindowPos(c.gutter, 0, 4, tab_h + 2, 42, edit_h - tab_h, 0);
+        SetWindowPos(c.edit, 0, 50, tab_h + 2, cw - 54, edit_h - tab_h, 0);
         SetWindowPos(c.prog, 0, 4, 4 + edit_h + 2, cw - 8, 6, 0);
         SetWindowPos(c.log, 0, 4, 4 + edit_h + 10, cw - 8, log_h - 14, 0);
         SetWindowPos(c.status, 0, 0, ch - status_h, cw, status_h, 0);
@@ -554,10 +830,11 @@ const EVENTMASK_CHANGE_SCROLL: usize = 0x1 | 0x4;
 const WM_APP_HL: u32 = WM_USER + 103;
 
 const C_TEXT: u32 = 0x0000_0000;
-const C_KW: u32 = 0x00A0_0000;   // 蓝
+const C_KW: u32 = 0x00A0_0000;   // BGR 蓝
 const C_STR: u32 = 0x0015_15A3;  // 暗红
 const C_COM: u32 = 0x0000_8000;  // 绿
 const C_NUM: u32 = 0x0080_0080;  // 紫
+const C_PRE: u32 = 0x0080_0000;  // 蓝紫（预处理）
 
 static KW: [&str; 40] = [
     "auto", "break", "case", "char", "const", "continue", "default", "do", "double",
@@ -575,7 +852,7 @@ fn ch_count(s: &str) -> i32 {
     s.chars().count() as i32
 }
 
-/// 刷新左侧行号（行数没变就不重建）
+/// 刷新左侧行号（行数没变就不动，避免每次敲键都重建万字串）
 fn refresh_gutter() {
     unsafe {
         let c = match &CTX {
@@ -597,7 +874,7 @@ fn refresh_gutter() {
     }
 }
 
-/// 编辑区滚了就按行差滚行号栏
+/// 编辑区滚了就按行差滚行号栏，保持两边首行对齐
 fn sync_gutter() {
     unsafe {
         let c = match &CTX {
@@ -617,7 +894,7 @@ fn sync_gutter() {
     }
 }
 
-/// C 语法高亮：只改字色（CFM_COLOR），不动背景，错误行红底不会被冲掉
+/// C 语法高亮：只改字色（CFM_COLOR），不动背景，所以错误行的红底不会被冲掉
 fn highlight_syntax() {
     unsafe {
         let c = match &CTX {
@@ -631,6 +908,7 @@ fn highlight_syntax() {
         let mut cr = CHARRANGE { cp_min: 0, cp_max: 0 };
         SendMessageW(c.edit, MSG_EXGETSEL, 0, &mut cr as *mut _ as LPARAM);
 
+        // 先全刷回黑字
         set_fmt(c.edit, 0, -1, CFM_COLOR, C_TEXT, 0);
 
         let chars: Vec<char> = text.chars().collect();
@@ -639,6 +917,7 @@ fn highlight_syntax() {
         let mut pos: i32 = 0;
         while i < n {
             let ch = chars[i];
+            // 行注释
             if ch == '/' && i + 1 < n && chars[i + 1] == '/' {
                 let s = i;
                 while i < n && chars[i] != '\n' {
@@ -649,6 +928,7 @@ fn highlight_syntax() {
                 pos += len;
                 continue;
             }
+            // 块注释
             if ch == '/' && i + 1 < n && chars[i + 1] == '*' {
                 let s = i;
                 i += 2;
@@ -661,6 +941,7 @@ fn highlight_syntax() {
                 pos += len;
                 continue;
             }
+            // 字符串 / 字符常量
             if ch == '"' || ch == '\'' {
                 let q = ch;
                 let s = i;
@@ -685,6 +966,7 @@ fn highlight_syntax() {
                 pos += len;
                 continue;
             }
+            // 数字
             if ch.is_ascii_digit() {
                 let s = i;
                 while i < n && (chars[i].is_ascii_alphanumeric() || chars[i] == '.') {
@@ -695,6 +977,7 @@ fn highlight_syntax() {
                 pos += len;
                 continue;
             }
+            // 标识符 / 关键字
             if ch.is_alphabetic() || ch == '_' {
                 let s = i;
                 while i < n && (chars[i].is_alphanumeric() || chars[i] == '_') {
@@ -702,8 +985,15 @@ fn highlight_syntax() {
                 }
                 let word: String = chars[s..i].iter().collect();
                 let len = ch_count(&word);
-                if KW.contains(&word.as_str()) {
-                    set_fmt(c.edit, pos, pos + len, CFM_COLOR, C_KW, 0);
+                let col = if KW.contains(&word.as_str()) {
+                    C_KW
+                } else if word.starts_with('#') {
+                    C_PRE
+                } else {
+                    C_TEXT
+                };
+                if col != C_TEXT {
+                    set_fmt(c.edit, pos, pos + len, CFM_COLOR, col, 0);
                 }
                 pos += len;
                 continue;
@@ -715,7 +1005,7 @@ fn highlight_syntax() {
     }
 }
 
-/// 打字后 350ms 再高亮，避免每次按键全量重扫
+/// 打字后 350ms 再高亮，避免每次按键都全量重扫
 fn schedule_highlight() {
     unsafe {
         if HL_PENDING {
@@ -779,7 +1069,6 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             );
             SendMessageW(edit, WM_SETFONT, font as WPARAM, 1);
             SendMessageW(edit, EM_SETBKGNDCOLOR, 0, RGB_WHITE as LPARAM);
-            SendMessageW(edit, MSG_SETEVENTMASK, 0, EVENTMASK_CHANGE_SCROLL as LPARAM);
 
             let gutter = CreateWindowExW(
                 WS_CHILD | WS_VISIBLE,
@@ -791,6 +1080,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             SendMessageW(gutter, WM_SETFONT, font as WPARAM, 1);
             SendMessageW(gutter, EM_SETBKGNDCOLOR, 0, 0x00F0_F0F0 as LPARAM);
             SendMessageW(gutter, MSG_SETEVENTMASK, 0, 0);
+            SendMessageW(edit, MSG_SETEVENTMASK, 0, EVENTMASK_CHANGE_SCROLL as LPARAM);
 
             let prog = CreateWindowExW(
                 WS_CHILD | WS_VISIBLE, wp(&w("msctls_progress32")), std::ptr::null(),
@@ -815,10 +1105,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             SendMessageW(status, WM_SETFONT, font as WPARAM, 1);
 
             CTX = Some(Ctx { hwnd: h, edit, log, gutter, status, prog });
+            // 子类化日志控件，接管点击
             LOG_OLD_PROC = SetWindowLongPtrW(log, GWLP_WNDPROC, log_subclass as isize);
             LOG_SUBCLASSED = true;
 
             layout(h);
+            DOCS.push(Doc { path: None, text: String::new(), enc: 0 });
+            ACTIVE = 0;
+            rebuild_tabs();
+            update_title();
             GUTTER_LINES = -1;
             refresh_gutter();
             SetFocus(edit);
@@ -882,19 +1177,19 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             if id == 0 {
                 if code == EN_CHANGE {
                     schedule_highlight();
-                } else if code == EN_VSCROLL {
+                    return 0;
+                }
+                if code == EN_VSCROLL {
                     sync_gutter();
+                    return 0;
                 }
                 return 0;
             }
             match id {
-                1 => {
-                    set_edit_text(CTX.as_ref().unwrap().edit, "");
-                    CUR_PATH = None;
-                    set_status("未命名");
-                    GUTTER_LINES = -1;
-                    refresh_gutter();
-                }
+                1 => new_doc(),
+                5 => open_find(),
+                60 => open_cfg(),
+                n if n >= TAB_BTN_BASE && n < TAB_BTN_BASE + MAX_TABS => switch_to(n - TAB_BTN_BASE),
                 2 => open_file(),
                 3 => save_file(false),
                 4 => save_file(true),
@@ -928,7 +1223,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
                 30 => {
                     MessageBoxW(
                         h,
-                        wp(&w("Orwell Dev-C++ · Rust 重写 · alpha\n行号栏 / C 语法高亮 / 错误行红底 / 点日志跳转\n编译走 Makefile，自带 MinGW-w64\nWin32 原生，Win7 SP1 兼容")),
+                        wp(&w("Orwell Dev-C++ · Rust 重写 第 2 批\n错误行红底高亮 / 警告黄底 / 点日志跳转\nWin32 原生，Win7 SP1 兼容")),
                         wp(&w("关于")),
                         0,
                     );
@@ -951,6 +1246,7 @@ unsafe fn highlight_all_in_current() {
         Some(c) => c,
         None => return,
     };
+    clear_highlights(c.edit);
     let cur = match &CUR_PATH {
         Some(p) => basename(p),
         None => return,
@@ -1002,6 +1298,284 @@ fn make_async() {
     }
 
     run_make(dir);
+}
+
+// ---------------- 查找 / 替换 ----------------
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_CAPTION: u32 = 0x00C0_0000;
+const WS_SYSMENU: u32 = 0x0008_0000;
+const SW_SHOWNA: i32 = 8;
+
+static mut FIND_REG: bool = false;
+static FIND_WPROC_READY: bool = true;
+
+fn sel_range(c: HWND) -> (i32, i32) {
+    unsafe {
+        let mut cr = CHARRANGE { cp_min: -1, cp_max: -1 };
+        SendMessageW(c, MSG_EXGETSEL, 0, &mut cr as *mut _ as LPARAM);
+        (cr.cp_min.max(0), cr.cp_max.max(0))
+    }
+}
+
+fn find_needle() -> String {
+    unsafe {
+        if FIND_IN == 0 {
+            return String::new();
+        }
+        get_edit_text(FIND_IN).trim().to_string()
+    }
+}
+
+fn find_repl() -> String {
+    unsafe {
+        if FIND_OUT == 0 {
+            return String::new();
+        }
+        get_edit_text(FIND_OUT)
+    }
+}
+
+/// 从当前光标往后找，找到就选中
+fn find_next() {
+    let needle = find_needle();
+    if needle.is_empty() {
+        return;
+    }
+    unsafe {
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        let text = get_edit_text(c.edit);
+        let (a, b) = sel_range(c.edit);
+        let from = if b > a { b } else { a };
+        let hay: Vec<char> = text.chars().collect();
+        let nee: Vec<char> = needle.chars().collect();
+        let hl: Vec<char> = text.to_lowercase().chars().collect();
+        let nl: Vec<char> = needle.to_lowercase().chars().collect();
+        let start = from.max(0) as usize;
+        let mut hit: Option<usize> = None;
+        if nl.len() <= hay.len() {
+            let mut i = start;
+            while i + nl.len() <= hl.len() {
+                if hl[i..i + nl.len()] == nl[..] {
+                    hit = Some(i);
+                    break;
+                }
+                i += 1;
+            }
+            // 找不到了就从文件头再来一遍
+            if hit.is_none() && start > 0 {
+                let mut i = 0usize;
+                while i + nl.len() <= hl.len() && i < start {
+                    if hl[i..i + nl.len()] == nl[..] {
+                        hit = Some(i);
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+        }
+        match hit {
+            Some(i) => {
+                SendMessageW(
+                    c.edit,
+                    EM_EXSETSEL,
+                    0,
+                    &mut CHARRANGE { cp_min: i as i32, cp_max: (i + nee.len()) as i32 } as *mut _ as LPARAM,
+                );
+                SendMessageW(c.edit, EM_SCROLLCARET, 0, 0);
+                SetFocus(c.edit);
+                set_status(&format!("找到：第 {} 个字符", i + 1));
+            }
+            None => {
+                log_now(&format!("[Find] 没有找到 \"{needle}\""));
+                set_status("没找到");
+            }
+        }
+    }
+}
+
+/// 当前选区若是要找的词，就地替换；否则先找下一个
+fn replace_one() {
+    let needle = find_needle();
+    let repl = find_repl();
+    if needle.is_empty() {
+        return;
+    }
+    unsafe {
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        let (a, b) = sel_range(c.edit);
+        let all: Vec<char> = get_edit_text(c.edit).chars().collect();
+        let cur: String = if b > a && (b as usize) <= all.len() {
+            all[a as usize..b as usize].iter().collect()
+        } else {
+            String::new()
+        };
+        if cur.to_lowercase() == needle.to_lowercase() {
+            let ws = w(&repl);
+            SendMessageW(c.edit, EM_REPLACESEL, 0, ws.as_ptr() as LPARAM);
+            highlight_syntax();
+        } else {
+            find_next();
+        }
+    }
+}
+
+fn replace_all() {
+    let needle = find_needle();
+    let repl = find_repl();
+    if needle.is_empty() {
+        return;
+    }
+    unsafe {
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        let text = get_edit_text(c.edit);
+        let hl: Vec<char> = text.to_lowercase().chars().collect();
+        let nl: Vec<char> = needle.to_lowercase().chars().collect();
+        let hay: Vec<char> = text.chars().collect();
+        let rc: Vec<char> = repl.chars().collect();
+        if nl.is_empty() || nl.len() > hay.len() {
+            return;
+        }
+        let mut out: Vec<char> = Vec::with_capacity(hay.len());
+        let mut i = 0usize;
+        let mut n = 0usize;
+        while i < hay.len() {
+            if i + nl.len() <= hl.len() && hl[i..i + nl.len()] == nl[..] {
+                out.extend_from_slice(&rc);
+                i += nl.len();
+                n += 1;
+            } else {
+                out.push(hay[i]);
+                i += 1;
+            }
+        }
+        let new_text: String = out.into_iter().collect();
+        set_edit_text(c.edit, &new_text);
+        highlight_syntax();
+        GUTTER_LINES = -1;
+        refresh_gutter();
+        log_now(&format!("[Replace] 替换 {n} 处"));
+        set_status(&format!("替换 {n} 处"));
+    }
+}
+
+unsafe extern "system" fn find_proc(h: HWND, m: u32, wp_: WPARAM, lp: LPARAM) -> LRESULT {
+    match m {
+        WM_CREATE => {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let font = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wp(&w("Microsoft YaHei")));
+            let l1 = CreateWindowExW(0, wp(&w("STATIC")), wp(&w("查找")), WS_CHILD | WS_VISIBLE, 10, 14, 48, 20, h, 0, hinst, std::ptr::null_mut());
+            let l2 = CreateWindowExW(0, wp(&w("STATIC")), wp(&w("替换为")), WS_CHILD | WS_VISIBLE, 10, 46, 48, 20, h, 0, hinst, std::ptr::null_mut());
+            FIND_IN = CreateWindowExW(0, wp(&w("EDIT")), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 62, 10, 300, 24, h, 301, hinst, std::ptr::null_mut());
+            FIND_OUT = CreateWindowExW(0, wp(&w("EDIT")), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 62, 42, 300, 24, h, 302, hinst, std::ptr::null_mut());
+            let b1 = CreateWindowExW(0, wp(&w("BUTTON")), wp(&w("查找下一个")), WS_CHILD | WS_VISIBLE, 10, 78, 100, 26, h, 311, hinst, std::ptr::null_mut());
+            let b2 = CreateWindowExW(0, wp(&w("BUTTON")), wp(&w("替换")), WS_CHILD | WS_VISIBLE, 118, 78, 80, 26, h, 312, hinst, std::ptr::null_mut());
+            let b3 = CreateWindowExW(0, wp(&w("BUTTON")), wp(&w("全部替换")), WS_CHILD | WS_VISIBLE, 206, 78, 100, 26, h, 313, hinst, std::ptr::null_mut());
+            let b4 = CreateWindowExW(0, wp(&w("BUTTON")), wp(&w("关闭")), WS_CHILD | WS_VISIBLE, 314, 78, 60, 26, h, 314, hinst, std::ptr::null_mut());
+            for w_ in [l1, l2, FIND_IN, FIND_OUT, b1, b2, b3, b4] {
+                SendMessageW(w_, WM_SETFONT, font as WPARAM, 1);
+            }
+            0
+        }
+        WM_COMMAND => {
+            match wp_ & 0xFFFF {
+                311 => find_next(),
+                312 => replace_one(),
+                313 => replace_all(),
+                314 => {
+                    FIND_HWND = 0;
+                    FIND_IN = 0;
+                    FIND_OUT = 0;
+                    DestroyWindow(h);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_DESTROY => {
+            FIND_HWND = 0;
+            0
+        }
+        _ => DefWindowProcW(h, m, wp_, lp),
+    }
+}
+
+fn open_find() {
+    unsafe {
+        if FIND_HWND != 0 {
+            ShowWindow(FIND_HWND, 5);
+            SetFocus(FIND_IN);
+            return;
+        }
+        if !FIND_REG {
+            let class_name = w("OrwellFindWnd");
+            let wc = WNDCLASSEXW {
+                cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: Some(find_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: GetModuleHandleW(std::ptr::null()),
+                h_icon: 0,
+                h_cursor: 0,
+                hbr_background: COLOR_WINDOW as HBRUSH,
+                lpsz_menu_name: std::ptr::null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: 0,
+            };
+            RegisterClassExW(&wc);
+            FIND_REG = true;
+        }
+        let hwnd = CTX.as_ref().map(|c| c.hwnd).unwrap_or(0);
+        let h = CreateWindowExW(
+            0,
+            wp(&w("OrwellFindWnd")),
+            wp(&w("查找 / 替换")),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            200, 160, 460, 160, hwnd, 0, GetModuleHandleW(std::ptr::null()), std::ptr::null_mut(),
+        );
+        if h != 0 {
+            FIND_HWND = h;
+            ShowWindow(h, SW_SHOWNA);
+            SetFocus(FIND_IN);
+        }
+    }
+}
+
+/// 打开 orwell.cfg 到编辑器（没有就生成默认的）
+fn open_cfg() {
+    unsafe {
+        let p = cfg_path();
+        if !std::path::Path::new(&p).exists() {
+            let _ = std::fs::write(
+                &p,
+                "# Orwell Dev-C++ 编译选项（改完保存，下次生成 Makefile 时生效）\n# 已有 Makefile 的项目请直接改 Makefile\nCFLAGS=-std=gnu99 -O2 -Wall\nLDFLAGS=\n",
+            );
+        }
+        match decode_file(&p) {
+            Ok((text, enc)) => {
+                stash_active();
+                if DOCS.len() >= MAX_TABS {
+                    log_now("[Tab] 标签太多，先存盘清空");
+                    return;
+                }
+                DOCS.push(Doc { path: Some(p.clone()), text, enc });
+                ACTIVE = DOCS.len() - 1;
+                load_active();
+                rebuild_tabs();
+                log_now(&format!("[Cfg] {p}"));
+            }
+            Err(e) => log_now(&format!("[Cfg] 打开失败: {e}")),
+        }
+    }
 }
 
 fn run_exe() {
