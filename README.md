@@ -1,4 +1,4 @@
-**⚠️ 实验版，没在真机 Win7 跑过。有 bug、有崩溃、编译失败、界面错位，直接开 Issue：https://github.com/xiaowu152/rust-dev-cpp/issues/new —— 你就是测试者，报上来我就改。**
+**⚠️ 实验版，没在真机 Win7 跑过。有 bug、有崩溃、编译失败、界面错位——开 Issue：https://github.com/xiaowu152/rust-dev-cpp/issues/new；想改代码、加功能、修 bug——直接提 PR：https://github.com/xiaowu152/rust-dev-cpp/pulls 。你就是测试者，也是贡献者，报上来或提交上来我都看。**
 
 # Rust Dev-C++（Orwell Dev-C++ 的 Rust 全量重写）
 
@@ -31,6 +31,17 @@
 - **语法高亮**：关键字蓝、字符串暗红、注释绿、数字紫；只改字色，不冲掉错误背景
 - **错误标记**：错误行淡红底、警告黄底；日志红字/橙字；点日志任意一行跳源码并高亮
 - 日志区批量冻结再刷，不会像原版 Dev-C++ 那样整框重画、进度条抽搽
+
+## 怎么提 PR
+
+1. Fork 仓库，从 `main` 开个分支，名字随便（`fix-xxx` / `feat-xxx`）
+2. 改 `src/main.rs`（主逻辑）或 `src/win.rs`（Win32 FFI），别动 `tools/` 下的历史补丁
+3. 本地先过一遍：
+   ```
+   rustup target add x86_64-pc-windows-gnu
+   cargo check --target x86_64-pc-windows-gnu
+   ```
+4. 提 PR，说清楚改了什么、在什么环境下试过（有 Win7 截图最好，没有也写清楚）
 
 ## 已知限制（请先看再报 bug）
 
