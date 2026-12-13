@@ -1,7 +1,7 @@
-// Orwell Dev-C++ —— Rust 重写 · 第 2 批
-// 新增：gcc 诊断解析 + 编辑区错误行红底高亮 + 警告行黄底 + 日志错误红字 + 点日志跳转
-// 控件全部换成 RICHEDIT20W（Win7 自带 riched20.dll），用 CHARFORMAT2W 的 CFM_BACKCOLOR 做行背景。
+// Orwell Dev-C++ —— Rust 重写 · 第 4 批
+// 新增：左侧行号栏（与编辑区滚动同步）+ C 语法高亮（只改字色，保留错误行红底）
 // 第 3 批：编译一律走 Makefile —— 目录没 Makefile 就自动生成，单文件也跑 mingw32-make。
+// 控件全部换成 RICHEDIT20W（Win7 自带 riched20.dll），用 CHARFORMAT2W 的 CFM_BACKCOLOR 做行背景。
 
 mod win;
 use win::*;
@@ -69,6 +69,7 @@ struct Ctx {
     hwnd: HWND,
     edit: HWND,
     log: HWND,
+    gutter: HWND,
     status: HWND,
     prog: HWND,
 }
@@ -414,6 +415,9 @@ fn open_file() {
                 CUR_PATH = Some(path.clone());
                 set_status(&path);
                 log_now(&format!("[Open] {path}"));
+                highlight_syntax();
+                GUTTER_LINES = -1;
+                refresh_gutter();
             }
             Err(e) => {
                 MessageBoxW(
@@ -530,10 +534,204 @@ fn layout(hwnd: HWND) {
         let status_h = 24;
         let log_h = (ch as f32 * 0.32) as i32;
         let edit_h = ch - status_h - log_h - 8;
-        SetWindowPos(c.edit, 0, 4, 4, cw - 8, edit_h, 0);
+        SetWindowPos(c.gutter, 0, 4, 4, 42, edit_h, 0);
+        SetWindowPos(c.edit, 0, 50, 4, cw - 54, edit_h, 0);
         SetWindowPos(c.prog, 0, 4, 4 + edit_h + 2, cw - 8, 6, 0);
         SetWindowPos(c.log, 0, 4, 4 + edit_h + 10, cw - 8, log_h - 14, 0);
         SetWindowPos(c.status, 0, 0, ch - status_h, cw, status_h, 0);
+    }
+}
+
+// ---------------- 行号 + 语法高亮 ----------------
+const MSG_SETEVENTMASK: u32 = 0x445;
+const MSG_GETFIRSTVISIBLELINE: u32 = 0xCE;
+const MSG_LINESCROLL: u32 = 0xB6;
+const MSG_GETLINECOUNT: u32 = 0xBA;
+const MSG_EXGETSEL: u32 = 0x434;
+const EN_CHANGE: u16 = 0x0300;
+const EN_VSCROLL: u16 = 0x0602;
+const EVENTMASK_CHANGE_SCROLL: usize = 0x1 | 0x4;
+const WM_APP_HL: u32 = WM_USER + 103;
+
+const C_TEXT: u32 = 0x0000_0000;
+const C_KW: u32 = 0x00A0_0000;   // 蓝
+const C_STR: u32 = 0x0015_15A3;  // 暗红
+const C_COM: u32 = 0x0000_8000;  // 绿
+const C_NUM: u32 = 0x0080_0080;  // 紫
+
+static KW: [&str; 40] = [
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double",
+    "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long",
+    "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct",
+    "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "_Bool",
+    "NULL", "true", "false", "printf", "scanf",
+];
+
+static mut GUTTER_TOP: i32 = -1;
+static mut GUTTER_LINES: i32 = -1;
+static mut HL_PENDING: bool = false;
+
+fn ch_count(s: &str) -> i32 {
+    s.chars().count() as i32
+}
+
+/// 刷新左侧行号（行数没变就不重建）
+fn refresh_gutter() {
+    unsafe {
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        let lines = SendMessageW(c.edit, MSG_GETLINECOUNT, 0, 0) as i32;
+        if lines == GUTTER_LINES {
+            return;
+        }
+        GUTTER_LINES = lines;
+        let mut buf = String::with_capacity((lines.max(1) as usize) * 8);
+        for n in 1..=lines.max(1) {
+            buf.push_str(&format!("{n}\r\n"));
+        }
+        SetWindowTextW(c.gutter, wp(&w(&buf)));
+        GUTTER_TOP = -1;
+        sync_gutter();
+    }
+}
+
+/// 编辑区滚了就按行差滚行号栏
+fn sync_gutter() {
+    unsafe {
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        let first = SendMessageW(c.edit, MSG_GETFIRSTVISIBLELINE, 0, 0) as i32;
+        if GUTTER_TOP < 0 {
+            GUTTER_TOP = first;
+            return;
+        }
+        let delta = first - GUTTER_TOP;
+        if delta != 0 {
+            SendMessageW(c.gutter, MSG_LINESCROLL, 0, delta as LPARAM);
+            GUTTER_TOP = first;
+        }
+    }
+}
+
+/// C 语法高亮：只改字色（CFM_COLOR），不动背景，错误行红底不会被冲掉
+fn highlight_syntax() {
+    unsafe {
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        let text = get_edit_text(c.edit);
+        if text.len() > 200_000 {
+            return;
+        }
+        let mut cr = CHARRANGE { cp_min: 0, cp_max: 0 };
+        SendMessageW(c.edit, MSG_EXGETSEL, 0, &mut cr as *mut _ as LPARAM);
+
+        set_fmt(c.edit, 0, -1, CFM_COLOR, C_TEXT, 0);
+
+        let chars: Vec<char> = text.chars().collect();
+        let n = chars.len();
+        let mut i = 0usize;
+        let mut pos: i32 = 0;
+        while i < n {
+            let ch = chars[i];
+            if ch == '/' && i + 1 < n && chars[i + 1] == '/' {
+                let s = i;
+                while i < n && chars[i] != '\n' {
+                    i += 1;
+                }
+                let len = ch_count(&chars[s..i].iter().collect::<String>());
+                set_fmt(c.edit, pos, pos + len, CFM_COLOR, C_COM, 0);
+                pos += len;
+                continue;
+            }
+            if ch == '/' && i + 1 < n && chars[i + 1] == '*' {
+                let s = i;
+                i += 2;
+                while i + 1 < n && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+                let len = ch_count(&chars[s..i].iter().collect::<String>());
+                set_fmt(c.edit, pos, pos + len, CFM_COLOR, C_COM, 0);
+                pos += len;
+                continue;
+            }
+            if ch == '"' || ch == '\'' {
+                let q = ch;
+                let s = i;
+                i += 1;
+                while i < n {
+                    if chars[i] == '\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if chars[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    if chars[i] == '\n' {
+                        break;
+                    }
+                    i += 1;
+                }
+                let len = ch_count(&chars[s..i].iter().collect::<String>());
+                let col = if q == '"' { C_STR } else { C_COM };
+                set_fmt(c.edit, pos, pos + len, CFM_COLOR, col, 0);
+                pos += len;
+                continue;
+            }
+            if ch.is_ascii_digit() {
+                let s = i;
+                while i < n && (chars[i].is_ascii_alphanumeric() || chars[i] == '.') {
+                    i += 1;
+                }
+                let len = (i - s) as i32;
+                set_fmt(c.edit, pos, pos + len, CFM_COLOR, C_NUM, 0);
+                pos += len;
+                continue;
+            }
+            if ch.is_alphabetic() || ch == '_' {
+                let s = i;
+                while i < n && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let word: String = chars[s..i].iter().collect();
+                let len = ch_count(&word);
+                if KW.contains(&word.as_str()) {
+                    set_fmt(c.edit, pos, pos + len, CFM_COLOR, C_KW, 0);
+                }
+                pos += len;
+                continue;
+            }
+            pos += 1;
+            i += 1;
+        }
+        SendMessageW(c.edit, EM_EXSETSEL, 0, &mut cr as *mut _ as LPARAM);
+    }
+}
+
+/// 打字后 350ms 再高亮，避免每次按键全量重扫
+fn schedule_highlight() {
+    unsafe {
+        if HL_PENDING {
+            return;
+        }
+        HL_PENDING = true;
+        if let Some(c) = &CTX {
+            let h = c.hwnd;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                unsafe {
+                    HL_PENDING = false;
+                    PostMessageW(h, WM_APP_HL, 0, 0);
+                }
+            });
+        }
     }
 }
 
@@ -581,6 +779,18 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             );
             SendMessageW(edit, WM_SETFONT, font as WPARAM, 1);
             SendMessageW(edit, EM_SETBKGNDCOLOR, 0, RGB_WHITE as LPARAM);
+            SendMessageW(edit, MSG_SETEVENTMASK, 0, EVENTMASK_CHANGE_SCROLL as LPARAM);
+
+            let gutter = CreateWindowExW(
+                WS_CHILD | WS_VISIBLE,
+                wp(&w("RICHEDIT20W")),
+                std::ptr::null(),
+                ES_MULTILINE | ES_READONLY,
+                0, 0, 42, 100, h, 0, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(gutter, WM_SETFONT, font as WPARAM, 1);
+            SendMessageW(gutter, EM_SETBKGNDCOLOR, 0, 0x00F0_F0F0 as LPARAM);
+            SendMessageW(gutter, MSG_SETEVENTMASK, 0, 0);
 
             let prog = CreateWindowExW(
                 WS_CHILD | WS_VISIBLE, wp(&w("msctls_progress32")), std::ptr::null(),
@@ -604,12 +814,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             );
             SendMessageW(status, WM_SETFONT, font as WPARAM, 1);
 
-            CTX = Some(Ctx { hwnd: h, edit, log, status, prog });
-            // 子类化日志控件，接管点击
+            CTX = Some(Ctx { hwnd: h, edit, log, gutter, status, prog });
             LOG_OLD_PROC = SetWindowLongPtrW(log, GWLP_WNDPROC, log_subclass as isize);
             LOG_SUBCLASSED = true;
 
             layout(h);
+            GUTTER_LINES = -1;
+            refresh_gutter();
             SetFocus(edit);
             0
         }
@@ -642,6 +853,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             }
             0
         }
+        WM_APP_HL => {
+            highlight_syntax();
+            refresh_gutter();
+            0
+        }
         WM_APP_DONE => {
             let code = wparam as i32;
             if let Some(c) = &CTX {
@@ -662,11 +878,22 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
         }
         WM_COMMAND => {
             let id = wparam & 0xFFFF;
+            let code = (wparam >> 16) as u16;
+            if id == 0 {
+                if code == EN_CHANGE {
+                    schedule_highlight();
+                } else if code == EN_VSCROLL {
+                    sync_gutter();
+                }
+                return 0;
+            }
             match id {
                 1 => {
                     set_edit_text(CTX.as_ref().unwrap().edit, "");
                     CUR_PATH = None;
                     set_status("未命名");
+                    GUTTER_LINES = -1;
+                    refresh_gutter();
                 }
                 2 => open_file(),
                 3 => save_file(false),
@@ -701,7 +928,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
                 30 => {
                     MessageBoxW(
                         h,
-                        wp(&w("Orwell Dev-C++ · Rust 重写 第 3 批\n编译走 Makefile / 错误行红底 / 点日志跳转\nWin32 原生，Win7 SP1 兼容")),
+                        wp(&w("Orwell Dev-C++ · Rust 重写 · alpha\n行号栏 / C 语法高亮 / 错误行红底 / 点日志跳转\n编译走 Makefile，自带 MinGW-w64\nWin32 原生，Win7 SP1 兼容")),
                         wp(&w("关于")),
                         0,
                     );
@@ -724,7 +951,6 @@ unsafe fn highlight_all_in_current() {
         Some(c) => c,
         None => return,
     };
-    clear_highlights(c.edit);
     let cur = match &CUR_PATH {
         Some(p) => basename(p),
         None => return,
