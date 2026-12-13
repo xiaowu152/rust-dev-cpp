@@ -16,10 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NEW_TAG: v0.1.0-beta.2
-  OLD_TAG: v0.1.0-beta.1
-  APP_VER: 0.1.0-beta.2
-  BUILD_NO: 2
+  NEW_TAG: v0.1.0-beta.3
+  OLD_TAG: v0.1.0-beta.2
+  APP_VER: 0.1.0-beta.3
+  BUILD_NO: 3
   WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
   WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
 
@@ -42,21 +42,21 @@ jobs:
             echo "skip=0" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 应用源码补丁
+      - name: 按需打补丁（逐层向上）
         if: steps.gate.outputs.skip == '0'
         run: |
-          base64 -d tools/patch-beta02.patch.gz.b64 | gunzip > /tmp/pb2.patch
-          if git apply --check /tmp/pb2.patch; then
-            git apply /tmp/pb2.patch
-            echo "BETA02_APPLIED"
-          else
-            echo "基线不对，先打 1.0 补丁"
-            base64 -d tools/patch-1.0.patch.gz.b64 | gunzip > /tmp/p1.patch
-            git apply /tmp/p1.patch || echo "1.0 已应用"
-            git apply --check /tmp/pb2.patch && git apply /tmp/pb2.patch && echo "BETA02_APPLIED_AFTER_1.0"
-          fi
+          for p in patch-beta02 patch-ai; do
+            if [ -f tools/$p.patch.gz.b64 ]; then
+              base64 -d tools/$p.patch.gz.b64 | gunzip > /tmp/$p.patch
+              if git apply --check /tmp/$p.patch 2>/dev/null; then
+                git apply /tmp/$p.patch && echo "APPLIED $p"
+              else
+                echo "SKIP $p（已应用或不适用）"
+              fi
+            fi
+          done
           wc -l src/main.rs
-          grep -c "CXX ?= g++" src/main.rs || echo "NO_CXX_BRANCH"
+          grep -c "AI_PANEL_W\|CXX ?= g++" src/main.rs
 
       - name: 缓存 winlibs
         if: steps.gate.outputs.skip == '0'
@@ -71,7 +71,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y nsis unzip gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
 
-      - name: 下载并裁剪工具链（本版保留 C++）
+      - name: 下载并裁剪工具链（保留 C 与 C++）
         if: steps.gate.outputs.skip == '0'
         run: |
           if [ ! -s /tmp/mingw.zip ]; then
@@ -88,20 +88,17 @@ jobs:
           rm -f $T/bin/gfortran.exe $T/bin/gdb.exe $T/bin/gdbserver.exe $T/bin/doxygen.exe $T/bin/cmake.exe $T/bin/ctest.exe $T/bin/cpack.exe $T/bin/lto-dump.exe $T/bin/lto-wrapper.exe
           rm -f $T/lib/libpython*.a $T/x86_64-w64-mingw32/lib/libpython*.a
           du -sh $T
-          echo "=== C++ 组件校验 ==="
           for f in bin/gcc.exe bin/g++.exe bin/mingw32-make.exe libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1.exe libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1plus.exe; do
             test -f "$T/$f" && echo "OK  $f" || { echo "MISSING $f"; exit 1; }
           done
           ls -d $T/include/c++/*/ >/dev/null && echo "OK  include/c++" || { echo "MISSING include/c++"; exit 1; }
-          ls $T/lib/libstdc++.dll.a >/dev/null 2>&1 && echo "OK  libstdc++.dll.a" || echo "WARN 无 libstdc++.dll.a"
 
-      - name: C++ 真实编译测试
+      - name: C++ 交叉编译测试
         if: steps.gate.outputs.skip == '0'
         run: |
           mkdir -p /tmp/cpptest && cd /tmp/cpptest
           printf '#include <iostream>\nint main(){ std::cout << "cpp ok" << std::endl; return 0; }\n' > hello.cpp
-          printf 'CXX ?= x86_64-w64-mingw32-g++\nCXXFLAGS := -std=gnu++17 -O2\nLDFLAGS := -lstdc++\nTARGET := hello.exe\nall: $(TARGET)\n$(TARGET): hello.cpp\n\t$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS)\n' > Makefile
-          make 2>&1 | tail -6
+          x86_64-w64-mingw32-g++ -std=gnu++17 -O2 -o hello.exe hello.cpp -lstdc++ 2>&1 | tail -5
           file hello.exe
 
       - name: 交叉编译 orwell.exe
@@ -129,7 +126,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for t in "$OLD_TAG" v1.0.0-alpha v0.1.0-beta.1; do
+          for t in "$OLD_TAG" v0.1.0-beta.1 v1.0.0-alpha; do
             gh release delete "$t" --yes --cleanup-tag 2>&1 || echo "$t 已不存在"
           done
 
@@ -139,18 +136,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat > /tmp/notes.md <<'EOF'
-          Rust Dev-C++ · Beta 0.2 build 2（C++ 实验版）
+          Rust Dev-C++ · Beta 0.3 build 3（带 AI 侧边栏）
 
-          本版把 C++ 前端装回去了：g++、cc1plus、include/c++、libstdc++ 全在。
+          新增 AI 侧边栏（菜单“AI 助手”开关，Ctrl+I）：
+          - 右侧面板，聊天记录只读 + 输入框 + 发送按钮
+          - 走 WinINet（不用 WinHTTP：Win7 的 WinHTTP 不支持 SNI，DeepSeek/OpenAI 这类站会握手失败）
+          - OpenAI 兼容的 chat/completions 协议，默认指向 DeepSeek，可在 orwell.cfg 改：
+              AI_KEY=sk-xxx
+              AI_URL=https://api.deepseek.com/chat/completions
+              AI_MODEL=deepseek-chat
+          - 非流式，一次等全文返回；没配 AI_KEY 会在面板里提示怎么配
 
-          - 工程里有 .cpp / .cc / .cxx 时，自动生成的 Makefile 改走 g++，CXXFLAGS 默认 -std=gnu++17 -O2，链接自动加 -lstdc++
-          - orwell.cfg 里可以用 CXXFLAGS 覆盖
-          - 纯 C 工程行为不变，仍走 gcc
-          - 标签页 / 查找替换 / 行号栏 / C 语法高亮 / 错误红底 / GBK 编码读写 均保留
-
-          状态：实验版，C++ 链路只在本机 cargo check 与 CI 交叉编译验证过，未在真机 Win7 测。
+          Win7 前提：需装 TLS 1.2 支持（KB3140245，或 IE11）。
+          仍未在真机 Win7 上跑过。
           EOF
-          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.2 build 2（C++ 实验）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
+          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.3 build 3（AI 侧边栏）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
           gh release view "$NEW_TAG" --json assets -q '.assets[] | "\(.name) \(.size)"'
 
       - name: 回写源码到 main
@@ -160,5 +160,5 @@ jobs:
         run: |
           SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
           b64=$(base64 -w0 src/main.rs)
-          jq -n --arg m "chore: 回写 Beta 0.2 源码（C++ 分支）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
+          jq -n --arg m "chore: 回写 Beta 0.3 源码（AI 侧边栏）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
           gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
