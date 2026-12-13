@@ -1,11 +1,13 @@
 // Orwell Dev-C++ —— Rust 重写 · 第 2 批
 // 新增：gcc 诊断解析 + 编辑区错误行红底高亮 + 警告行黄底 + 日志错误红字 + 点日志跳转
 // 控件全部换成 RICHEDIT20W（Win7 自带 riched20.dll），用 CHARFORMAT2W 的 CFM_BACKCOLOR 做行背景。
+// gcc 查找顺序：环境变量 ORWELL_GCC > 自身目录 toolchain\bin\gcc.exe（安装器带的）> PATH
 
 mod win;
 use win::*;
 
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -183,10 +185,22 @@ fn exe_path_for(src: Option<&String>) -> String {
     }
 }
 
-fn push_log(s: String, d: Option<Diag>) {
-    if let Ok(mut q) = QUEUE.lock() {
-        q.push((s, d));
+/// 找编译器：环境变量 ORWELL_GCC > 自身目录 toolchain\bin\gcc.exe > PATH 里的 gcc
+fn gcc_path() -> String {
+    if let Ok(p) = std::env::var("ORWELL_GCC") {
+        if !p.is_empty() {
+            return p;
+        }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("toolchain").join("bin").join("gcc.exe");
+            if bundled.exists() {
+                return bundled.to_string_lossy().to_string();
+            }
+        }
+    }
+    "gcc".to_string()
 }
 
 fn compile_async(src: Option<String>, run_after: bool) {
@@ -202,8 +216,10 @@ fn compile_async(src: Option<String>, run_after: bool) {
         }
         LOG_MAP.clear();
     }
+    let gcc = gcc_path();
     log_now(&format!(
-        "[Compile] gcc -std=gnu99 -O2 {}",
+        "[Compile] {} -std=gnu99 -O2 {}",
+        gcc,
         src.clone().unwrap_or_default()
     ));
     set_status("编译中...");
@@ -213,7 +229,7 @@ fn compile_async(src: Option<String>, run_after: bool) {
     std::thread::spawn(move || {
         let out_exe = exe_path_for(src.as_ref());
         unsafe { CURRENT_EXE = Some(out_exe.clone()) };
-        let mut cmd = Command::new("gcc");
+        let mut cmd = Command::new(&gcc);
         cmd.arg("-std=gnu99").arg("-O2");
         cmd.arg("-o").arg(&out_exe);
         if let Some(s) = &src {
