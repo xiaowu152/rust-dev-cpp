@@ -70,7 +70,17 @@ struct Ctx {
     gutter: HWND,
     status: HWND,
     prog: HWND,
+    ai_log: HWND,
+    ai_in: HWND,
+    ai_btn: HWND,
 }
+
+// ---------------- AI 侧边栏 ----------------
+const WM_APP_AI: u32 = WM_USER + 105;
+const SW_HIDE: i32 = 0;
+const AI_PANEL_W: i32 = 330;
+static mut AI_SHOWN: bool = false;
+static AI_QUEUE: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
 
 static mut CTX: Option<Ctx> = None;
 static mut CUR_PATH: Option<String> = None;
@@ -231,6 +241,9 @@ fn rebuild_tabs() {
             None => return,
         };
         let hinst = GetModuleHandleW(std::ptr::null());
+        let mut cr: RECT = std::mem::zeroed();
+        GetClientRect(c.hwnd, &mut cr);
+        let max_x = cr.right - cr.left - if AI_SHOWN { AI_PANEL_W } else { 0 };
         let mut x: i32 = 4;
         for i in 0..DOCS.len() {
             let mut label = title_of(&DOCS[i]);
@@ -246,6 +259,9 @@ fn rebuild_tabs() {
             );
             TAB_BTNS.push(h);
             x += 136;
+            if x + 132 > max_x {
+                break;
+            }
         }
         layout(c.hwnd);
     }
@@ -806,6 +822,7 @@ fn build_menu() -> HMENU {
         AppendMenuW(help, MF_STRING, 60, wp(&w("编译选项 (orwell.cfg)")));
         AppendMenuW(help, MF_STRING, 30, wp(&w("关于")));
         AppendMenuW(mb, MF_POPUP, help as usize, wp(&w("帮助")));
+        AppendMenuW(mb, MF_STRING, 70, wp(&w("AI 助手\tCtrl+I")));
         mb
     }
 }
@@ -825,11 +842,19 @@ fn layout(hwnd: HWND) {
         let log_h = (ch as f32 * 0.32) as i32;
         let edit_h = ch - status_h - log_h - 8;
         let tab_h = 28;
+        let mw = cw - if AI_SHOWN { AI_PANEL_W } else { 0 };
         SetWindowPos(c.gutter, 0, 4, tab_h + 2, 42, edit_h - tab_h, 0);
-        SetWindowPos(c.edit, 0, 50, tab_h + 2, cw - 54, edit_h - tab_h, 0);
-        SetWindowPos(c.prog, 0, 4, 4 + edit_h + 2, cw - 8, 6, 0);
-        SetWindowPos(c.log, 0, 4, 4 + edit_h + 10, cw - 8, log_h - 14, 0);
+        SetWindowPos(c.edit, 0, 50, tab_h + 2, mw - 54, edit_h - tab_h, 0);
+        SetWindowPos(c.prog, 0, 4, 4 + edit_h + 2, mw - 8, 6, 0);
+        SetWindowPos(c.log, 0, 4, 4 + edit_h + 10, mw - 8, log_h - 14, 0);
         SetWindowPos(c.status, 0, 0, ch - status_h, cw, status_h, 0);
+        if AI_SHOWN {
+            let x = mw + 2;
+            let aih = ch - status_h - 6;
+            SetWindowPos(c.ai_log, 0, x, 4, AI_PANEL_W - 6, aih - 96, 0);
+            SetWindowPos(c.ai_in, 0, x, aih - 90, AI_PANEL_W - 6, 56, 0);
+            SetWindowPos(c.ai_btn, 0, x + AI_PANEL_W - 96, aih - 30, 92, 28, 0);
+        }
     }
 }
 
@@ -1119,7 +1144,46 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             );
             SendMessageW(status, WM_SETFONT, font as WPARAM, 1);
 
-            CTX = Some(Ctx { hwnd: h, edit, log, gutter, status, prog });
+            // ---- AI 侧边栏控件（默认隐藏，菜单“AI 助手”开关）----
+            let ai_log = CreateWindowExW(
+                WS_CHILD | WS_VSCROLL | WS_BORDER,
+                wp(&w("RICHEDIT20W")),
+                std::ptr::null(),
+                ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+                0, 0, 100, 100, h, 0, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(ai_log, WM_SETFONT, font as WPARAM, 1);
+            SendMessageW(ai_log, EM_SETBKGNDCOLOR, 0, 0x00FA_F8F0 as LPARAM);
+
+            let ai_in = CreateWindowExW(
+                WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL | WS_BORDER,
+                wp(&w("EDIT")),
+                std::ptr::null(),
+                ES_WANTRETURN,
+                0, 0, 100, 52, h, 402, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(ai_in, WM_SETFONT, font as WPARAM, 1);
+
+            let ai_btn = CreateWindowExW(
+                WS_CHILD,
+                wp(&w("BUTTON")),
+                wp(&w("发送")),
+                0,
+                0, 0, 90, 28, h, 401, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(ai_btn, WM_SETFONT, font as WPARAM, 1);
+
+            CTX = Some(Ctx {
+                hwnd: h,
+                edit,
+                log,
+                gutter,
+                status,
+                prog,
+                ai_log,
+                ai_in,
+                ai_btn,
+            });
             // 子类化日志控件，接管点击
             LOG_OLD_PROC = SetWindowLongPtrW(log, GWLP_WNDPROC, log_subclass as isize);
             LOG_SUBCLASSED = true;
@@ -1235,6 +1299,19 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
                     }
                     LOG_MAP.clear();
                 }
+                70 => {
+                    AI_SHOWN = !AI_SHOWN;
+                    if let Some(c) = &CTX {
+                        let sw = if AI_SHOWN { SW_SHOW } else { SW_HIDE };
+                        ShowWindow(c.ai_log, sw);
+                        ShowWindow(c.ai_in, sw);
+                        ShowWindow(c.ai_btn, sw);
+                    }
+                    rebuild_tabs();
+                    layout(h);
+                    set_status(if AI_SHOWN { "AI 面板已开" } else { "AI 面板已关" });
+                }
+                401 => send_ai(),
                 30 => {
                     MessageBoxW(
                         h,
@@ -1247,6 +1324,25 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
                     DestroyWindow(h);
                 }
                 _ => {}
+            }
+            0
+        }
+        WM_APP_AI => {
+            let items: Vec<(String, u32)> = {
+                let mut q = AI_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                let v = q.clone();
+                q.clear();
+                v
+            };
+            unsafe {
+                if let Some(c) = &CTX {
+                    SendMessageW(c.ai_log, WM_SETREDRAW, 0, 0);
+                    for (t, col) in items {
+                        append_log(c.ai_log, &t, col, RGB_WHITE);
+                    }
+                    SendMessageW(c.ai_log, WM_SETREDRAW, 1, 0);
+                    InvalidateRect(c.ai_log, std::ptr::null(), 0);
+                }
             }
             0
         }
@@ -1644,5 +1740,235 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+// ================= AI 侧边栏 =================
+// 传输走 WinINet（不是 WinHTTP）：Win7 的 WinHTTP 不支持 SNI，
+// 访问 api.deepseek.com / api.openai.com 这种共享证书的站会直接握手失败；WinINet 支持。
+
+#[link(name = "wininet")]
+extern "system" {
+    fn InternetOpenW(agent: *const u16, access: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> *mut std::ffi::c_void;
+    fn InternetConnectW(h: *mut std::ffi::c_void, server: *const u16, port: u16, user: *const u16, pass: *const u16, svc: u32, flags: u32, ctx: usize) -> *mut std::ffi::c_void;
+    fn HttpOpenRequestW(h: *mut std::ffi::c_void, verb: *const u16, path: *const u16, ver: *const u16, refs: *const u16, accept: *const *const u16, flags: u32, ctx: usize) -> *mut std::ffi::c_void;
+    fn HttpSendRequestW(r: *mut std::ffi::c_void, hdrs: *const u16, hlen: i32, body: *mut std::ffi::c_void, blen: i32) -> i32;
+    fn InternetReadFile(h: *mut std::ffi::c_void, buf: *mut std::ffi::c_void, len: u32, rd: *mut u32) -> i32;
+    fn InternetCloseHandle(h: *mut std::ffi::c_void) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLastError() -> u32;
+}
+
+/// JSON 字符串转义
+fn json_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+/// 从 chat/completions 的返回里抠出 "content":"..."
+fn json_extract_content(raw: &str) -> Option<String> {
+    let key = "\"content\":\"";
+    let start = raw.find(key)? + key.len();
+    let rest = &raw[start..];
+    let mut s = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(s),
+            '\\' => match chars.next()? {
+                'n' => s.push('\n'),
+                't' => s.push('\t'),
+                'r' => s.push('\r'),
+                '"' => s.push('"'),
+                '\\' => s.push('\\'),
+                '/' => s.push('/'),
+                'u' => {
+                    let h: String = chars.by_ref().take(4).collect();
+                    if let Ok(v) = u32::from_str_radix(&h, 16) {
+                        if let Some(ch) = char::from_u32(v) {
+                            s.push(ch);
+                        }
+                    }
+                }
+                other => s.push(other),
+            },
+            _ => s.push(c),
+        }
+    }
+    Some(s)
+}
+
+/// POST 一段 JSON，返回响应体（UTF-8 尽力解码）
+fn http_post_json(url: &str, headers: &str, body: &[u8]) -> Result<String, String> {
+    let secure = url.starts_with("https://");
+    let rest = url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if host.is_empty() {
+        return Err("AI_URL 格式不对（应在 orwell.cfg 里写 AI_URL=https://...）".to_string());
+    }
+    unsafe {
+        let hs = w(host);
+        let ps = w(path);
+        let agent = w("RustDevCpp-AI/0.2");
+        let sess = InternetOpenW(agent.as_ptr(), 1, std::ptr::null(), std::ptr::null(), 0);
+        if sess.is_null() {
+            return Err(format!("InternetOpen 失败 err={}", GetLastError()));
+        }
+        let port: u16 = if secure { 443 } else { 80 };
+        let conn = InternetConnectW(
+            sess,
+            hs.as_ptr(),
+            port,
+            std::ptr::null(),
+            std::ptr::null(),
+            3,
+            0,
+            0,
+        );
+        if conn.is_null() {
+            InternetCloseHandle(sess);
+            return Err(format!("连接 {host} 失败 err={}", GetLastError()));
+        }
+        let mut flags: u32 = 0x0400_0000 | 0x8000_0000; // NO_CACHE_WRITE | RELOAD
+        if secure {
+            flags |= 0x0080_0000; // SECURE
+        }
+        let req = HttpOpenRequestW(
+            conn,
+            wp(&w("POST")),
+            ps.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+            0,
+        );
+        if req.is_null() {
+            InternetCloseHandle(conn);
+            InternetCloseHandle(sess);
+            return Err(format!("建请求失败 err={}", GetLastError()));
+        }
+        let bs = w(headers);
+        let mut b = body.to_vec();
+        let ok = HttpSendRequestW(
+            req,
+            bs.as_ptr(),
+            bs.len() as i32 - 1,
+            b.as_mut_ptr() as *mut std::ffi::c_void,
+            b.len() as i32,
+        );
+        let mut out: Vec<u8> = Vec::new();
+        if ok != 0 {
+            loop {
+                let mut rd: u32 = 0;
+                let mut buf = [0u8; 8192];
+                let r = InternetReadFile(
+                    req,
+                    buf.as_mut_ptr() as *mut std::ffi::c_void,
+                    buf.len() as u32,
+                    &mut rd,
+                );
+                if r == 0 || rd == 0 {
+                    break;
+                }
+                out.extend_from_slice(&buf[..rd as usize]);
+                if out.len() > 4 * 1024 * 1024 {
+                    break;
+                }
+            }
+        }
+        InternetCloseHandle(req);
+        InternetCloseHandle(conn);
+        InternetCloseHandle(sess);
+        if ok == 0 {
+            return Err(format!("发送失败 err={}（Win7 请确认已装 TLS1.2 更新 KB3140245）", GetLastError()));
+        }
+        let text = String::from_utf8_lossy(&out).to_string();
+        if text.trim().is_empty() {
+            return Err("服务器返回空（检查 AI_KEY / AI_URL）".to_string());
+        }
+        Ok(text)
+    }
+}
+
+unsafe fn ai_line(text: &str, color: u32) {
+    if let Some(c) = &CTX {
+        append_log(c.ai_log, text, color, RGB_WHITE);
+    }
+}
+
+fn ai_push(text: String, color: u32) {
+    let mut q = AI_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.push((text, color));
+}
+
+/// 点“发送”：把输入框内容丢给模型
+fn send_ai() {
+    unsafe {
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        let q = get_edit_text(c.ai_in).trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        ai_line(&format!("你: {q}"), 0x0080_0000);
+        SetWindowTextW(c.ai_in, wp(&w("")));
+        ai_line("AI: ...", 0x0080_8080);
+        let hwnd = c.hwnd;
+        std::thread::spawn(move || {
+            let key = read_cfg("AI_KEY", "");
+            if key.is_empty() {
+                ai_push(
+                    "没配 AI_KEY。在 orwell.cfg 里加：\nAI_KEY=sk-xxx\nAI_URL=https://api.deepseek.com/chat/completions\nAI_MODEL=deepseek-chat".to_string(),
+                    RGB_RED,
+                );
+                PostMessageW(hwnd, WM_APP_AI, 0, 0);
+                return;
+            }
+            let url = read_cfg("AI_URL", "https://api.deepseek.com/chat/completions");
+            let model = read_cfg("AI_MODEL", "deepseek-chat");
+            let body = format!(
+                "{{\"model\":\"{}\",\"stream\":false,\"messages\":[{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
+                json_escape(&model),
+                json_escape(&q)
+            );
+            let headers = format!(
+                "Content-Type: application/json\r\nAuthorization: Bearer {}\r\n",
+                key
+            );
+            let res = http_post_json(&url, &headers, body.as_bytes());
+            match res {
+                Ok(raw) => match json_extract_content(&raw) {
+                    Some(t) => ai_push(format!("AI:\n{t}"), 0x0000_0000),
+                    None => {
+                        let head: String = raw.chars().take(400).collect();
+                        ai_push(format!("AI: 解析失败，原文前 400 字:\n{head}"), RGB_ORANGE);
+                    }
+                },
+                Err(e) => ai_push(format!("AI: {e}"), RGB_RED),
+            }
+            PostMessageW(hwnd, WM_APP_AI, 0, 0);
+        });
     }
 }
