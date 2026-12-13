@@ -1,0 +1,43 @@
+patching file src/main.rs
+1974 src/main.rs
+== 工具链 ==
+-rw-r--r-- 1 runner runner 277203392 Dec 13 08:00 /tmp/mingw.zip
+732M	payload/toolchain
+payload/toolchain/libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1.exe
+payload/toolchain/libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1plus.exe
+ls: cannot access 'payload/toolchain/lib/libwininet.a': No such file or directory
+payload/toolchain/lib/libstdc++.dll.a
+== cargo build ==
+info: downloading component rust-std
+     |                           +++++++++
+
+warning: creating a shared reference to mutable static
+    --> src/main.rs:1914:22
+     |
+1914 |     if let Some(c) = &CTX {
+     |                      ^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw const` instead to create a raw pointer
+     |
+1914 |     if let Some(c) = &raw const CTX {
+     |                       +++++++++
+
+warning: creating a shared reference to mutable static
+    --> src/main.rs:1927:23
+     |
+1927 |         let c = match &CTX {
+     |                       ^^^^ shared reference to mutable static
+     |
+     = note: shared references to mutable statics are dangerous; it's undefined behavior if the static is mutated or if a mutable reference is created for it while the shared reference lives
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html>
+help: use `&raw const` instead to create a raw pointer
+     |
+1927 |         let c = match &raw const CTX {
+     |                        +++++++++
+
+warning: `orwell-dev-cpp` (bin "orwell") generated 77 warnings (run `cargo fix --bin "orwell" -p orwell-dev-cpp` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 7.67s
+build exit=0
+-rwxr-xr-x 2 runner runner 425472 Dec 13 10:39 target/x86_64-pc-windows-gnu/release/orwell.exe
