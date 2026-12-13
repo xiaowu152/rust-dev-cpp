@@ -1,6 +1,7 @@
 // Orwell Dev-C++ —— Rust 重写 · 第 2 批
 // 新增：gcc 诊断解析 + 编辑区错误行红底高亮 + 警告行黄底 + 日志错误红字 + 点日志跳转
 // 控件全部换成 RICHEDIT20W（Win7 自带 riched20.dll），用 CHARFORMAT2W 的 CFM_BACKCOLOR 做行背景。
+// 第 3 批：编译一律走 Makefile —— 目录没 Makefile 就自动生成，单文件也跑 mingw32-make。
 
 mod win;
 use win::*;
@@ -228,38 +229,29 @@ fn make_path() -> String {
     "mingw32-make".to_string()
 }
 
-fn compile_async(src: Option<String>, run_after: bool) {
-    unsafe {
-        RUN_AFTER_BUILD = run_after;
-        if let Some(c) = &CTX {
-            EnableWindow(c.hwnd, 0);
-            SendMessageW(c.prog, PBM_SETMARQUEE, 1, 0);
-            SendMessageW(c.log, WM_SETREDRAW, 0, 0);
-            SetWindowTextW(c.log, wp(&w("")));
-            SendMessageW(c.log, WM_SETREDRAW, 1, 0);
-            clear_highlights(c.edit);
-        }
-        LOG_MAP.clear();
+/// 没有 Makefile 就自动生成一个：单文件也走 make
+fn ensure_makefile(dir: &std::path::Path, src_name: &str, target: &str) -> Result<bool, String> {
+    let mk = dir.join("Makefile");
+    if mk.exists() {
+        return Ok(false);
     }
     let gcc = gcc_path();
-    log_now(&format!(
-        "[Compile] {} -std=gnu99 -O2 {}",
-        gcc,
-        src.clone().unwrap_or_default()
-    ));
-    set_status("编译中...");
+    let text = format!(
+        "# 由 Orwell Dev-C++ 自动生成\nCC := {gcc}\nCFLAGS := -std=gnu99 -O2\nTARGET := {target}\nSRCS := {src_name}\n\nall: $(TARGET)\n\n$(TARGET): $(SRCS)\n\t$(CC) $(CFLAGS) -o $@ $^\n\nclean:\n\trm -f $(TARGET) *.o\n"
+    );
+    std::fs::write(&mk, text).map_err(|e| format!("写 Makefile 失败: {e}"))?;
+    Ok(true)
+}
 
+/// 在 dir 里跑 mingw32-make，输出逐行进日志，诊断照样高亮
+fn run_make(dir: PathBuf) {
+    let m = make_path();
+    log_now(&format!("[Make] {}  (工作目录 {})", m, dir.display()));
+    set_status("make 构建中...");
     let hwnd = unsafe { CTX.as_ref().unwrap().hwnd };
-
     std::thread::spawn(move || {
-        let out_exe = exe_path_for(src.as_ref());
-        unsafe { CURRENT_EXE = Some(out_exe.clone()) };
-        let mut cmd = Command::new(&gcc);
-        cmd.arg("-std=gnu99").arg("-O2");
-        cmd.arg("-o").arg(&out_exe);
-        if let Some(s) = &src {
-            cmd.arg(s);
-        }
+        let mut cmd = Command::new(&m);
+        cmd.current_dir(&dir);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         match cmd.spawn() {
             Ok(mut child) => {
@@ -290,9 +282,9 @@ fn compile_async(src: Option<String>, run_after: bool) {
                 }
                 push_log(
                     if code == 0 {
-                        "[Done] 编译成功".to_string()
+                        "[Done] make 成功".to_string()
                     } else {
-                        format!("[Error] 编译失败，退出码 {code}")
+                        format!("[Error] make 失败，退出码 {code}")
                     },
                     None,
                 );
@@ -302,7 +294,7 @@ fn compile_async(src: Option<String>, run_after: bool) {
                 }
             }
             Err(e) => {
-                push_log(format!("[Fatal] 启动 gcc 失败: {e}"), None);
+                push_log(format!("[Fatal] 启动 make 失败: {e}"), None);
                 unsafe {
                     PostMessageW(hwnd, WM_APP_LOG, 0, 0);
                     PostMessageW(hwnd, WM_APP_DONE, 1, 0);
@@ -310,6 +302,60 @@ fn compile_async(src: Option<String>, run_after: bool) {
             }
         }
     });
+}
+
+fn reset_log_ui() {
+    unsafe {
+        if let Some(c) = &CTX {
+            EnableWindow(c.hwnd, 0);
+            SendMessageW(c.prog, PBM_SETMARQUEE, 1, 0);
+            SendMessageW(c.log, WM_SETREDRAW, 0, 0);
+            SetWindowTextW(c.log, wp(&w("")));
+            SendMessageW(c.log, WM_SETREDRAW, 1, 0);
+            clear_highlights(c.edit);
+        }
+        LOG_MAP.clear();
+    }
+}
+
+/// 编译一律走 Makefile：目录里没有就自动生成一个，再调 mingw32-make
+fn compile_async(src: Option<String>, run_after: bool) {
+    unsafe {
+        RUN_AFTER_BUILD = run_after;
+    }
+    reset_log_ui();
+
+    let p = match src {
+        Some(p) => p,
+        None => {
+            log_now("[Compile] 先保存源文件再编");
+            unsafe {
+                if let Some(c) = &CTX {
+                    EnableWindow(c.hwnd, 1);
+                    SendMessageW(c.prog, PBM_SETMARQUEE, 0, 0);
+                }
+            }
+            return;
+        }
+    };
+    let dir = match std::path::Path::new(&p).parent() {
+        Some(d) => d.to_path_buf(),
+        None => PathBuf::from("."),
+    };
+    let src_name = basename(&p);
+    let out_full = exe_path_for(Some(&p));
+    let target = basename(&out_full);
+
+    match ensure_makefile(&dir, &src_name, &target) {
+        Ok(true) => log_now("[Make] 目录里没有 Makefile，已自动生成（单文件也走 make）"),
+        Ok(false) => log_now("[Make] 复用目录里已有的 Makefile"),
+        Err(e) => {
+            log_now(&format!("[Fatal] {e}"));
+            return;
+        }
+    }
+    unsafe { CURRENT_EXE = Some(out_full) };
+    run_make(dir);
 }
 
 // ---------------- 文件 ----------------
@@ -700,19 +746,9 @@ unsafe fn jump_first_error() {
     }
 }
 
-/// 在源文件所在目录跑 mingw32-make，输出照样进日志并参与错误高亮
+/// F12：只跑 make，不动源文件、不生成 Makefile
 fn make_async() {
-    unsafe {
-        if let Some(c) = &CTX {
-            EnableWindow(c.hwnd, 0);
-            SendMessageW(c.prog, PBM_SETMARQUEE, 1, 0);
-            SendMessageW(c.log, WM_SETREDRAW, 0, 0);
-            SetWindowTextW(c.log, wp(&w("")));
-            SendMessageW(c.log, WM_SETREDRAW, 1, 0);
-            clear_highlights(c.edit);
-        }
-        LOG_MAP.clear();
-    }
+    reset_log_ui();
 
     let dir: PathBuf = match unsafe { CUR_PATH.clone() } {
         Some(p) => match std::path::Path::new(&p).parent() {
@@ -726,72 +762,11 @@ fn make_async() {
     };
 
     if !dir.join("Makefile").exists() && !dir.join("makefile").exists() {
-        log_now(&format!(
-            "[Make] {} 下找不到 Makefile / makefile",
-            dir.display()
-        ));
+        log_now(&format!("[Make] {} 下找不到 Makefile / makefile", dir.display()));
         return;
     }
 
-    let m = make_path();
-    log_now(&format!("[Make] {}  (工作目录 {})", m, dir.display()));
-    set_status("make 构建中...");
-
-    let hwnd = unsafe { CTX.as_ref().unwrap().hwnd };
-
-    std::thread::spawn(move || {
-        let mut cmd = Command::new(&m);
-        cmd.current_dir(&dir);
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        match cmd.spawn() {
-            Ok(mut child) => {
-                let mut readers = Vec::new();
-                if let Some(so) = child.stdout.take() {
-                    let h = hwnd;
-                    readers.push(std::thread::spawn(move || {
-                        for line in BufReader::new(so).lines().flatten() {
-                            let d = parse_diag(&line);
-                            push_log(line, d);
-                            unsafe { PostMessageW(h, WM_APP_LOG, 0, 0) };
-                        }
-                    }));
-                }
-                if let Some(se) = child.stderr.take() {
-                    let h = hwnd;
-                    readers.push(std::thread::spawn(move || {
-                        for line in BufReader::new(se).lines().flatten() {
-                            let d = parse_diag(&line);
-                            push_log(line, d);
-                            unsafe { PostMessageW(h, WM_APP_LOG, 0, 0) };
-                        }
-                    }));
-                }
-                let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
-                for r in readers {
-                    let _ = r.join();
-                }
-                push_log(
-                    if code == 0 {
-                        "[Done] make 成功".to_string()
-                    } else {
-                        format!("[Error] make 失败，退出码 {code}")
-                    },
-                    None,
-                );
-                unsafe {
-                    PostMessageW(hwnd, WM_APP_LOG, 0, 0);
-                    PostMessageW(hwnd, WM_APP_DONE, code as usize, 0);
-                }
-            }
-            Err(e) => {
-                push_log(format!("[Fatal] 启动 make 失败: {e}"), None);
-                unsafe {
-                    PostMessageW(hwnd, WM_APP_LOG, 0, 0);
-                    PostMessageW(hwnd, WM_APP_DONE, 1, 0);
-                }
-            }
-        }
-    });
+    run_make(dir);
 }
 
 fn run_exe() {
