@@ -1,0 +1,84 @@
+# 在 GitHub 的机器上把源码交叉编成 Win7 可用的 PE32+，然后提交进仓库 dist/。
+# 编完一次就完事：dist/orwell.exe 已存在就不再跑。
+# 同时把 MD5 与导入表检查写死成闸门，不合格不上传。
+
+name: build-exe
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 拉仓库
+        uses: actions/checkout@v4
+
+      - name: 已有就不重复跑
+        id: check
+        run: |
+          if [ -f dist/orwell.exe ]; then
+            echo "dist/orwell.exe 已存在，跳过"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 装 mingw（MSVCRT 运行时，Win7 更稳）
+        if: steps.check.outputs.skip == '0'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          x86_64-w64-mingw32-gcc --version | head -1
+
+      - name: 装 Rust 1.77（最后一个完整支持 Win7 目标的版本）
+        if: steps.check.outputs.skip == '0'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.77.0
+          targets: x86_64-pc-windows-gnu
+
+      - name: 构建
+        if: steps.check.outputs.skip == '0'
+        run: |
+          cargo build --release --target x86_64-pc-windows-gnu
+          mkdir -p dist
+          cp target/x86_64-pc-windows-gnu/release/orwell.exe dist/orwell.exe
+          x86_64-w64-mingw32-strip dist/orwell.exe
+          ls -l dist/orwell.exe
+
+      - name: 闸门一：导入表不能有 Win7 没有的 DLL
+        if: steps.check.outputs.skip == '0'
+        run: |
+          x86_64-w64-mingw32-objdump -p dist/orwell.exe | grep "DLL Name:" | sed 's/.*DLL Name:/ /' | tee /tmp/dlls.txt
+          if grep -qiE "api-ms-win|ucrtbase|vcruntime" /tmp/dlls.txt; then
+            echo "::error::导入了 Win7 不存在的 DLL（UCRT/API-SET），拒绝提交"
+            exit 1
+          fi
+          echo "依赖都在 Win7 自带范围内"
+
+      - name: 闸门二：产 PE32+
+        if: steps.check.outputs.skip == '0'
+        run: |
+          file dist/orwell.exe
+          file dist/orwell.exe | grep -q "PE32+" || { echo "::error::不是 PE32+ x86-64"; exit 1; }
+          md5sum dist/orwell.exe | tee dist/orwell.exe.md5
+          echo "SIZE=$(stat -c%s dist/orwell.exe)" | tee -a dist/orwell.exe.md5
+
+      - name: 提交进仓库
+        if: steps.check.outputs.skip == '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/orwell.exe dist/orwell.exe.md5
+          git commit -m "bin: orwell.exe alpha 0.1（Actions 构建产物） [skip ci]"
+          git push

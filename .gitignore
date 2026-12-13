@@ -1,5 +1,5 @@
-/target
-/dist
-*.exe
-*.o
-*.zip
+# Build 产物（不上传 Git，由 CI 直接写进 dist/）
+# 实际上 dist/orwell.exe 会进仓库，所以不忽略 dist/
+target/
+*.pdb
+orwell-rust-*.zip
