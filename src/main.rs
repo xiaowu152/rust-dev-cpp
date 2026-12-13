@@ -235,9 +235,8 @@ fn ensure_makefile(dir: &std::path::Path, src_name: &str, target: &str) -> Resul
     if mk.exists() {
         return Ok(false);
     }
-    let gcc = gcc_path();
     let text = format!(
-        "# 由 Orwell Dev-C++ 自动生成\nCC := {gcc}\nCFLAGS := -std=gnu99 -O2\nTARGET := {target}\nSRCS := {src_name}\n\nall: $(TARGET)\n\n$(TARGET): $(SRCS)\n\t$(CC) $(CFLAGS) -o $@ $^\n\nclean:\n\trm -f $(TARGET) *.o\n"
+        "# 由 Orwell Dev-C++ 自动生成\nCC ?= gcc\nCFLAGS := -std=gnu99 -O2\nTARGET := {target}\nSRCS := {src_name}\n\nall: $(TARGET)\n\n$(TARGET): $(SRCS)\n\t$(CC) $(CFLAGS) -o $@ $^\n\nclean:\n\trm -f $(TARGET) *.o\n"
     );
     std::fs::write(&mk, text).map_err(|e| format!("写 Makefile 失败: {e}"))?;
     Ok(true)
@@ -252,6 +251,16 @@ fn run_make(dir: PathBuf) {
     std::thread::spawn(move || {
         let mut cmd = Command::new(&m);
         cmd.current_dir(&dir);
+        // 把自带工具链塞进 PATH，Makefile 里 CC ?= gcc 才找得到
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(d) = exe.parent() {
+                let bin = d.join("toolchain").join("bin");
+                if bin.exists() {
+                    let old = std::env::var("PATH").unwrap_or_default();
+                    cmd.env("PATH", format!("{};{}", bin.to_string_lossy(), old));
+                }
+            }
+        }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         match cmd.spawn() {
             Ok(mut child) => {
@@ -692,7 +701,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
                 30 => {
                     MessageBoxW(
                         h,
-                        wp(&w("Orwell Dev-C++ · Rust 重写 第 2 批\n错误行红底高亮 / 警告黄底 / 点日志跳转\nWin32 原生，Win7 SP1 兼容")),
+                        wp(&w("Orwell Dev-C++ · Rust 重写 第 3 批\n编译走 Makefile / 错误行红底 / 点日志跳转\nWin32 原生，Win7 SP1 兼容")),
                         wp(&w("关于")),
                         0,
                     );
