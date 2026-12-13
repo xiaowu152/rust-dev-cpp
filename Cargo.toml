@@ -1,0 +1,17 @@
+[package]
+name = "orwell-dev-cpp"
+version = "0.1.0-alpha.1"
+edition = "2021"
+description = "Orwell Dev-C++ 的 Rust 全量重写 (Win7 / Win32, 零外部 crate)"
+license = "GPL-2.0"
+
+[[bin]]
+name = "orwell"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+codegen-units = 1
