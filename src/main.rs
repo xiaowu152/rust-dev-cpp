@@ -1,13 +1,12 @@
 // Orwell Dev-C++ —— Rust 重写 · 第 2 批
 // 新增：gcc 诊断解析 + 编辑区错误行红底高亮 + 警告行黄底 + 日志错误红字 + 点日志跳转
 // 控件全部换成 RICHEDIT20W（Win7 自带 riched20.dll），用 CHARFORMAT2W 的 CFM_BACKCOLOR 做行背景。
-// gcc 查找顺序：环境变量 ORWELL_GCC > 自身目录 toolchain\bin\gcc.exe（安装器带的）> PATH
+// gcc 查找顺序：环境变量 ORWELL_GCC > 自身目录 toolchain\\bin\\gcc.exe（安装器带的）> PATH
 
 mod win;
 use win::*;
 
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -52,12 +51,7 @@ fn parse_diag(s: &str) -> Option<Diag> {
     if level == 0 {
         return None;
     }
-    Some(Diag {
-        file,
-        line,
-        col,
-        level,
-    })
+    Some(Diag { file, line, col, level })
 }
 
 fn basename(p: &str) -> String {
@@ -185,7 +179,13 @@ fn exe_path_for(src: Option<&String>) -> String {
     }
 }
 
-/// 找编译器：环境变量 ORWELL_GCC > 自身目录 toolchain\bin\gcc.exe > PATH 里的 gcc
+fn push_log(s: String, d: Option<Diag>) {
+    if let Ok(mut q) = QUEUE.lock() {
+        q.push((s, d));
+    }
+}
+
+/// 找编译器：环境变量 ORWELL_GCC > 自身目录 toolchain\\bin\\gcc.exe > PATH 里的 gcc
 fn gcc_path() -> String {
     if let Ok(p) = std::env::var("ORWELL_GCC") {
         if !p.is_empty() {
@@ -524,7 +524,6 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
             SendMessageW(status, WM_SETFONT, font as WPARAM, 1);
 
             CTX = Some(Ctx { hwnd: h, edit, log, status, prog });
-            // 子类化日志控件，接管点击
             LOG_OLD_PROC = SetWindowLongPtrW(log, GWLP_WNDPROC, log_subclass as isize);
             LOG_SUBCLASSED = true;
 
@@ -636,7 +635,6 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
     }
 }
 
-// 把当前文件的所有诊断行涂色
 unsafe fn highlight_all_in_current() {
     let c = match &CTX {
         Some(c) => c,
@@ -653,7 +651,6 @@ unsafe fn highlight_all_in_current() {
             mark_line(c.edit, d.line as i32 - 1, back);
         }
     }
-    let _ = &c;
 }
 
 unsafe fn jump_first_error() {
