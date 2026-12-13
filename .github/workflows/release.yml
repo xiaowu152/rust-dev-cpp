@@ -16,10 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NEW_TAG: v0.1.0-beta.3
-  OLD_TAG: v0.1.0-beta.2
-  APP_VER: 0.1.0-beta.3
-  BUILD_NO: 3
+  NEW_TAG: v0.1.0-beta.4
+  OLD_TAG: v0.1.0-beta.3
+  APP_VER: 0.1.0-beta.4
+  BUILD_NO: 4
   WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
   WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
 
@@ -42,21 +42,24 @@ jobs:
             echo "skip=0" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 按需打补丁（逐层向上）
+      - name: 按需打补丁（用 patch 而不是 git apply）
         if: steps.gate.outputs.skip == '0'
         run: |
           for p in patch-beta02 patch-ai; do
-            if [ -f tools/$p.patch.gz.b64 ]; then
-              base64 -d tools/$p.patch.gz.b64 | gunzip > /tmp/$p.patch
-              if git apply --check /tmp/$p.patch 2>/dev/null; then
-                git apply /tmp/$p.patch && echo "APPLIED $p"
+            if [ -f "tools/$p.patch.gz.b64" ]; then
+              base64 -d "tools/$p.patch.gz.b64" | gunzip > "/tmp/$p.patch"
+              if patch -p1 --forward --dry-run -i "/tmp/$p.patch" >/dev/null 2>&1; then
+                patch -p1 --forward -i "/tmp/$p.patch"
+                echo "APPLIED $p"
               else
                 echo "SKIP $p（已应用或不适用）"
               fi
             fi
           done
           wc -l src/main.rs
-          grep -c "AI_PANEL_W\|CXX ?= g++" src/main.rs
+          grep -q "AI_PANEL_W" src/main.rs || { echo "AI 补丁未应用，终止构建"; exit 1; }
+          grep -q "CXX ?= g++" src/main.rs || { echo "C++ 补丁未应用，终止构建"; exit 1; }
+          echo "补丁层已确认"
 
       - name: 缓存 winlibs
         if: steps.gate.outputs.skip == '0'
@@ -112,6 +115,15 @@ jobs:
           ls -l dist/orwell.exe
           md5sum dist/orwell.exe | tee dist/orwell.exe.md5
 
+      - name: 自检：产物必须带 AI 侧边栏
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          if ! strings -a dist/orwell.exe | grep -q "AI_PANEL_W"; then
+            echo "产物里没有 AI_PANEL_W，补丁根本没打进去，不发布"
+            exit 1
+          fi
+          echo "产物已含 AI_PANEL_W"
+
       - name: 打安装包
         if: steps.gate.outputs.skip == '0'
         run: |
@@ -126,7 +138,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for t in "$OLD_TAG" v0.1.0-beta.1 v1.0.0-alpha; do
+          for t in "$OLD_TAG" v0.1.0-beta.2 v0.1.0-beta.1 v1.0.0-alpha; do
             gh release delete "$t" --yes --cleanup-tag 2>&1 || echo "$t 已不存在"
           done
 
@@ -136,21 +148,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat > /tmp/notes.md <<'EOF'
-          Rust Dev-C++ · Beta 0.3 build 3（带 AI 侧边栏）
+          Rust Dev-C++ · Beta 0.4 build 4（AI 侧边栏，真进去的一版）
 
-          新增 AI 侧边栏（菜单“AI 助手”开关，Ctrl+I）：
-          - 右侧面板，聊天记录只读 + 输入框 + 发送按钮
-          - 走 WinINet（不用 WinHTTP：Win7 的 WinHTTP 不支持 SNI，DeepSeek/OpenAI 这类站会握手失败）
-          - OpenAI 兼容的 chat/completions 协议，默认指向 DeepSeek，可在 orwell.cfg 改：
+          上一版 beta.3 实际上没打上 AI 补丁（git apply 拒收 -U0 补丁导致静默跳过）。本版改用 patch(1)，并在构建前硬断言源码里有 AI_PANEL_W，产物里再用 strings 二次断言，两道闸都不会静默发空包。
+
+          AI 侧边栏（菜单“AI 助手”，Ctrl+I）：
+          - 右侧面板：对话记录 + 输入框 + 发送
+          - 传输走 WinINet（Win7 的 WinHTTP 不支持 SNI）
+          - OpenAI 兼容 chat/completions，默认 DeepSeek，orwell.cfg 里改：
               AI_KEY=sk-xxx
               AI_URL=https://api.deepseek.com/chat/completions
               AI_MODEL=deepseek-chat
-          - 非流式，一次等全文返回；没配 AI_KEY 会在面板里提示怎么配
+          - 非流式；没配 AI_KEY 会在面板里直接告诉你怎...么配
 
-          Win7 前提：需装 TLS 1.2 支持（KB3140245，或 IE11）。
-          仍未在真机 Win7 上跑过。
+          Win7 前提：TLS 1.2（KB3140245 或 IE11）。仍未真机验证。
           EOF
-          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.3 build 3（AI 侧边栏）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
+          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.4 build 4（AI 侧边栏）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
           gh release view "$NEW_TAG" --json assets -q '.assets[] | "\(.name) \(.size)"'
 
       - name: 回写源码到 main
@@ -160,5 +173,5 @@ jobs:
         run: |
           SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
           b64=$(base64 -w0 src/main.rs)
-          jq -n --arg m "chore: 回写 Beta 0.3 源码（AI 侧边栏）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
+          jq -n --arg m "chore: 回写 Beta 0.4 源码（AI 侧边栏）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
           gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
