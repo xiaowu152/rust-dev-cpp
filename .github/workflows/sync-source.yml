@@ -2,9 +2,16 @@ name: sync-source
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'README.md'
 
 permissions:
   contents: write
+
+concurrency:
+  group: sync-source
+  cancel-in-progress: false
 
 jobs:
   sync:
@@ -29,5 +36,5 @@ jobs:
         run: |
           SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
           b64=$(base64 -w0 src/main.rs)
-          jq -n --arg m "chore: 回写 1.0 源码（1663→标签页/查找替换/cfg/编码）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
+          jq -n --arg m "chore: 回写 1.0 源码" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
           gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
