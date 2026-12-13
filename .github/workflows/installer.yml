@@ -1,6 +1,5 @@
-# 把 exe + MinGW-w64 工具链打成 NSIS 安装器（orwell-setup-*.exe）并挂到 Release。
-# 不编 exe（用仓库里现成的 dist/orwell.exe），只打安装包。
-# build-exe 跑完自动接一个；Release 里已有安装包就不再重做。
+# exe + MinGW-w64 工具链 -> NSIS 安装器，挂 Release。
+# 失败时把日志写进仓库 ci-diag/last.log，不用再盲等。
 
 name: installer
 
@@ -27,56 +26,107 @@ jobs:
       - name: 拉仓库
         uses: actions/checkout@v4
 
-      - name: 前置：exe 在不在，安装包在不在
+      - name: 前置检查
         id: gate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ ! -f dist/orwell.exe ]; then
-            echo "::error::dist/orwell.exe 不存在，先跑 build-exe"
-            exit 1
-          fi
+          set -o pipefail
+          {
+            echo "--- gate ---"
+            ls -l dist/orwell.exe
+            gh release view "$TAG" --json assets -q '.assets[].name'
+          } 2>&1 | tee -a /tmp/ci.log
           if gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null | grep -qx "$ASSET"; then
-            echo "Release 已有 $ASSET，跳过"
+            echo "已有 $ASSET，跳过"
             echo "skip=1" >> "$GITHUB_OUTPUT"
           else
             echo "skip=0" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: 缓存 winlibs
+        if: steps.gate.outputs.skip == '0'
+        uses: actions/cache@v4
+        with:
+          path: /tmp/mingw.zip
+          key: winlibs-${{ env.WINLIBS_TAG }}
+
       - name: 装 NSIS
         if: steps.gate.outputs.skip == '0'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y nsis unzip
-          makensis -VERSION
+          set -o pipefail
+          {
+            sudo apt-get update -qq
+            sudo apt-get install -y nsis unzip
+            makensis -VERSION
+          } 2>&1 | tee -a /tmp/ci.log
 
-      - name: 拉 MinGW-w64（MSVCRT 运行时，Win7 兼容）
+      - name: 拉 MinGW-w64
         if: steps.gate.outputs.skip == '0'
         run: |
-          URL="https://github.com/brechtsanders/winlibs_mingw/releases/download/$WINLIBS_TAG/$WINLIBS_ZIP"
-          echo "$URL"
-          curl -L --retry 3 --retry-delay 5 -o /tmp/mingw.zip "$URL"
-          ls -l /tmp/mingw.zip
-          unzip -q /tmp/mingw.zip -d payload
-          mv payload/mingw64 payload/toolchain
-          rm -rf payload/toolchain/share/doc payload/toolchain/doc
-          ls payload/toolchain/bin | head -8
-          du -sh payload/toolchain
+          set -o pipefail
+          {
+            if [ -s /tmp/mingw.zip ]; then
+              echo "缓存命中，跳过下载"
+            else
+              echo "下载 $WINLIBS_ZIP"
+              curl -L --retry 3 --retry-delay 5 -o /tmp/mingw.zip "https://github.com/brechtsanders/winlibs_mingw/releases/download/$WINLIBS_TAG/$WINLIBS_ZIP" -w "http=%{http_code} size=%{size_download}\n"
+            fi
+            ls -l /tmp/mingw.zip
+            rm -rf payload && mkdir -p payload
+            unzip -q /tmp/mingw.zip -d payload
+            mv payload/mingw64 payload/toolchain
+            rm -rf payload/toolchain/share/doc payload/toolchain/doc
+            echo "解压完成"
+            du -sh payload/toolchain
+            ls payload/toolchain/bin | head -5
+          } 2>&1 | tee -a /tmp/ci.log
+          test -f payload/toolchain/bin/gcc.exe
 
       - name: 打安装包
         if: steps.gate.outputs.skip == '0'
         run: |
-          mkdir -p dist
-          makensis installer/orwell.nsi
-          ls -l dist/orwell-setup-*.exe
-          md5sum dist/orwell-setup-*.exe | tee dist/orwell-setup.md5
+          set -o pipefail
+          {
+            mkdir -p dist
+            makensis -V2 installer/orwell.nsi
+            ls -l dist
+          } 2>&1 | tee -a /tmp/ci.log
+          test -f "dist/orwell-setup-0.1.0-alpha.1.exe"
+          md5sum dist/orwell-setup-0.1.0-alpha.1.exe | tee dist/orwell-setup.md5
           echo "SIZE=$(stat -c%s dist/orwell-setup-0.1.0-alpha.1.exe)" | tee -a dist/orwell-setup.md5
-          file dist/orwell-setup-0.1.0-alpha.1.exe
+          file dist/orwell-setup-0.1.0-alpha.1.exe | tee -a /tmp/ci.log
 
       - name: 挂到 Release
         if: steps.gate.outputs.skip == '0'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$TAG" dist/orwell-setup-0.1.0-alpha.1.exe dist/orwell-setup.md5 --clobber
-          gh release view "$TAG" --json assets -q '.assets[] | "\(.name)  \(.size)"'
+          set -o pipefail
+          {
+            gh release upload "$TAG" dist/orwell-setup-0.1.0-alpha.1.exe dist/orwell-setup.md5 --clobber
+            gh release view "$TAG" --json assets -q '.assets[] | "\(.name)  \(.size)  \(.state)"'
+          } 2>&1 | tee -a /tmp/ci.log
+
+      - name: 成功就删掉上次的失败日志
+        if: success()
+        run: |
+          if [ -d ci-diag ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git rm -r -q ci-diag
+            git commit -m "ci: 安装器成功，清理失败日志 [skip ci]" || true
+            git push || true
+          fi
+
+      - name: 失败就把日志写进仓库
+        if: failure()
+        run: |
+          mkdir -p ci-diag
+          cp /tmp/ci.log ci-diag/last.log 2>/dev/null || echo "no log captured" > ci-diag/last.log
+          echo "commit=$(git rev-parse HEAD)" >> ci-diag/last.log
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ci-diag
+          git commit -m "ci: 安装器失败日志 [skip ci]" || true
+          git push || true
