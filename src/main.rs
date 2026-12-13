@@ -73,6 +73,14 @@ struct Ctx {
     ai_log: HWND,
     ai_in: HWND,
     ai_btn: HWND,
+    band: HWND,
+    tab_edit: HWND,
+    tab_left: HWND,
+    tab_msg: HWND,
+    tree: HWND,
+    lv_msg: HWND,
+    split_left: HWND,
+    split_bottom: HWND,
 }
 
 // ---------------- AI 侧边栏 ----------------
@@ -231,39 +239,46 @@ fn switch_to(i: usize) {
     }
 }
 
-fn rebuild_tabs() {
+fn refresh_tree() {
     unsafe {
-        for h in TAB_BTNS.iter() {
-            DestroyWindow(*h);
-        }
-        TAB_BTNS.clear();
         let c = match &CTX {
             Some(c) => c,
             None => return,
         };
-        let hinst = GetModuleHandleW(std::ptr::null());
-        let mut cr: RECT = std::mem::zeroed();
-        GetClientRect(c.hwnd, &mut cr);
-        let max_x = cr.right - cr.left - if AI_SHOWN { AI_PANEL_W } else { 0 };
-        let mut x: i32 = 4;
+        loop {
+            let h = SendMessageW(c.tree, TVM_GETNEXTITEM, TVGN_CHILD as usize, 0);
+            if h == 0 {
+                break;
+            }
+            SendMessageW(c.tree, TVM_DELETEITEM, h as usize, 0);
+        }
+        let root = tree_add(c.tree, TVI_ROOT, "Project");
+        for d in DOCS.iter() {
+            if let Some(p) = &d.path {
+                tree_add(c.tree, root, &basename(p));
+            }
+        }
+    }
+}
+
+fn rebuild_tabs() {
+    unsafe {
+        let c = match &CTX {
+            Some(c) => c,
+            None => return,
+        };
+        SendMessageW(c.tab_edit, TCM_DELETEALLITEMS, 0, 0);
         for i in 0..DOCS.len() {
             let mut label = title_of(&DOCS[i]);
             if i == ACTIVE {
                 label = format!("* {label}");
             }
-            let h = CreateWindowExW(
-                0,
-                wp(&w("BUTTON")),
-                wp(&w(&label)),
-                WS_CHILD | WS_VISIBLE,
-                x, 2, 132, 24, c.hwnd, (TAB_BTN_BASE + i) as isize, hinst, std::ptr::null_mut(),
-            );
-            TAB_BTNS.push(h);
-            x += 136;
-            if x + 132 > max_x {
-                break;
-            }
+            tab_add(c.tab_edit, &label);
         }
+        if !DOCS.is_empty() {
+            SendMessageW(c.tab_edit, TCM_SETCURSEL, ACTIVE as usize, 0);
+        }
+        refresh_tree();
         layout(c.hwnd);
     }
 }
@@ -381,7 +396,8 @@ fn log_now(text: &str) {
 fn set_status(text: &str) {
     unsafe {
         if let Some(c) = &CTX {
-            SetWindowTextW(c.status, wp(&w(text)));
+            let ws = w(text);
+            SendMessageW(c.status, SB_SETTEXTW, 0, ws.as_ptr() as isize);
         }
     }
 }
@@ -807,40 +823,387 @@ fn save_file(force_dialog: bool) {
     }
 }
 
-// ---------------- 菜单 ----------------
+// ---------------- 菜单（照 Orwell Dev-C++ 5.11 的 MainMenu 逐项誊写）----------------
+pub struct MItem { pub lvl: u8, pub cap: &'static str, pub acc: &'static str, pub id: usize }
+pub static MENU_ITEMS: &[MItem] = &[
+    MItem { lvl: 0, cap: "&File", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "New", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Source File", acc: "Ctrl+N", id: 1 },
+    MItem { lvl: 2, cap: "&Project...", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Template...", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Class...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Open project or file...", acc: "Ctrl+O", id: 2 },
+    MItem { lvl: 1, cap: "&Save", acc: "Ctrl+S", id: 3 },
+    MItem { lvl: 1, cap: "Save &As", acc: "", id: 4 },
+    MItem { lvl: 1, cap: "Save project as...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Save A&ll", acc: "Shift+Ctrl+S", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Close", acc: "Ctrl+W", id: 98 },
+    MItem { lvl: 1, cap: "Close Project", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Close All", acc: "Shift+Ctrl+W", id: 98 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Properties", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Import", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "MS Visual C++ project", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Export", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "to &HTML", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "to &RTF", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "to &Tex", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Project to HTML", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Print", acc: "Ctrl+P", id: 0 },
+    MItem { lvl: 1, cap: "Prin&ter Setup...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Clear History", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "E&xit Dev-C++", acc: "Alt+s", id: 99 },
+    MItem { lvl: 0, cap: "&Edit", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Undo", acc: "Ctrl+Z", id: 0 },
+    MItem { lvl: 1, cap: "&Redo", acc: "Ctrl+Y", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "C&ut", acc: "Ctrl+X", id: 0 },
+    MItem { lvl: 1, cap: "&Copy", acc: "Ctrl+C", id: 0 },
+    MItem { lvl: 1, cap: "&Paste", acc: "Ctrl+V", id: 0 },
+    MItem { lvl: 1, cap: "&Select All", acc: "Ctrl+A", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Insert", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Date/Time", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Comment Header", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Toggle Bookmarks", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Goto Bookmark", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Comment", acc: "Ctrl+¾", id: 0 },
+    MItem { lvl: 1, cap: "Uncomment", acc: "Ctrl+¼", id: 0 },
+    MItem { lvl: 1, cap: "Toggle Comment", acc: "Ctrl+¿", id: 0 },
+    MItem { lvl: 1, cap: "Toggle Inline Comment", acc: "Ctrl+º", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Indent", acc: "	", id: 0 },
+    MItem { lvl: 1, cap: "Unindent", acc: "Shift+	", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Collapse All", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Uncollapse All", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Duplicate Line", acc: "Ctrl+E", id: 0 },
+    MItem { lvl: 1, cap: "Delete Line", acc: "Ctrl+D", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "actMoveSelUp", acc: "Shift+Ctrl+&", id: 0 },
+    MItem { lvl: 1, cap: "actMoveSelDown", acc: "Shift+Ctrl+(", id: 0 },
+    MItem { lvl: 0, cap: "&Search", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Find", acc: "Ctrl+F", id: 5 },
+    MItem { lvl: 1, cap: "Fin&d in all Files", acc: "Shift+Ctrl+F", id: 0 },
+    MItem { lvl: 1, cap: "&Replace", acc: "Ctrl+R", id: 5 },
+    MItem { lvl: 1, cap: "Replace All", acc: "Shift+Ctrl+R", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Search Again", acc: "r", id: 0 },
+    MItem { lvl: 1, cap: "Search Again Backwards", acc: "Shift+r", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Incremental Search", acc: "Ctrl+I", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Goto function", acc: "Shift+Ctrl+G", id: 0 },
+    MItem { lvl: 1, cap: "&Go to line...", acc: "Ctrl+G", id: 0 },
+    MItem { lvl: 0, cap: "&View", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Project Manager", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Statusbar", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Toolbars", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Main", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "Edit", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "Search", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Project", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Compile and Run", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "Compilers", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "&Specials", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 2, cap: "Classes", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "To-Do list...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Move To Other View", acc: "Ctrl+M", id: 0 },
+    MItem { lvl: 1, cap: "&Swap Header/Source", acc: "Ctrl+Q", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Floating Project Manager", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Floating &Report window", acc: "", id: 0 },
+    MItem { lvl: 0, cap: "&Project", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&New Unit", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Add file...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Remove file...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Options...", acc: "Ctrl+H", id: 0 },
+    MItem { lvl: 0, cap: "E&xecute", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Compile", acc: "x", id: 10 },
+    MItem { lvl: 1, cap: "&Run", acc: "y", id: 11 },
+    MItem { lvl: 1, cap: "Compile && Run", acc: "z", id: 12 },
+    MItem { lvl: 1, cap: "R&ebuild All", acc: "{", id: 14 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Syntax Check", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Syntax Check Current File", acc: "Ctrl+x", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Parameters...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Edit &Makefile", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "C&lean", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Profile analysis", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Delete Profiling information", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Goto Breakpoint", acc: "q", id: 0 },
+    MItem { lvl: 1, cap: "Toggle Breakpoint", acc: "s", id: 0 },
+    MItem { lvl: 1, cap: "&Debug", acc: "t", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Stop execution", acc: "u", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Jump to first error", acc: "", id: 13 },
+    MItem { lvl: 1, cap: "Clear build log", acc: "", id: 20 },
+    MItem { lvl: 0, cap: "&Tools", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Compiler Options...", acc: "", id: 60 },
+    MItem { lvl: 1, cap: "&Environment Options...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "E&ditor Options...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Configure &Shortcuts", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Configure &Tools...", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "actPackageManager", acc: "", id: 0 },
+    MItem { lvl: 0, cap: "AStyle", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Format Current File", acc: "Shift+Ctrl+A", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Formatting Options", acc: "", id: 0 },
+    MItem { lvl: 0, cap: "&Window", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Close All", acc: "Shift+Ctrl+W", id: 98 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Full screen mode", acc: "Ctrl+z", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&Next", acc: "Ctrl+	", id: 0 },
+    MItem { lvl: 1, cap: "&Previous", acc: "Shift+Ctrl+	", id: 0 },
+    MItem { lvl: 1, cap: "-", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "&List...", acc: "", id: 0 },
+    MItem { lvl: 0, cap: "&Help", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "Help", acc: "p", id: 0 },
+    MItem { lvl: 1, cap: "Tips", acc: "", id: 0 },
+    MItem { lvl: 1, cap: "About...", acc: "", id: 30 },
+    MItem { lvl: 1, cap: "Donate :)", acc: "", id: 0 },
+    MItem { lvl: 0, cap: "AI Assistant", acc: "Ctrl+I", id: 70 },
+];
+
+
 fn build_menu() -> HMENU {
     unsafe {
         let mb = CreateMenu();
-        let file = CreatePopupMenu();
-        AppendMenuW(file, MF_STRING, 1, wp(&w("新建\tCtrl+N")));
-        AppendMenuW(file, MF_STRING, 2, wp(&w("打开...\tCtrl+O")));
-        AppendMenuW(file, MF_STRING, 3, wp(&w("保存\tCtrl+S")));
-        AppendMenuW(file, MF_STRING, 4, wp(&w("另存为...")));
-        AppendMenuW(file, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(file, MF_STRING, 5, wp(&w("查找 / 替换...")));
-        AppendMenuW(file, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(file, MF_STRING, 99, wp(&w("退出")));
-        AppendMenuW(mb, MF_POPUP, file as usize, wp(&w("文件")));
-        let comp = CreatePopupMenu();
-        AppendMenuW(comp, MF_STRING, 10, wp(&w("编译\tF9")));
-        AppendMenuW(comp, MF_STRING, 11, wp(&w("运行\tF10")));
-        AppendMenuW(comp, MF_STRING, 12, wp(&w("编译并运行\tF11")));
-        AppendMenuW(comp, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(comp, MF_STRING, 13, wp(&w("跳到第一个错误")));
-        AppendMenuW(comp, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(comp, MF_STRING, 14, wp(&w("用 Makefile 构建\tF12")));
-        AppendMenuW(comp, MF_STRING, 20, wp(&w("清空日志")));
-        AppendMenuW(mb, MF_POPUP, comp as usize, wp(&w("执行")));
-        let help = CreatePopupMenu();
-        AppendMenuW(help, MF_STRING, 60, wp(&w("编译选项 (orwell.cfg)")));
-        AppendMenuW(help, MF_STRING, 30, wp(&w("关于")));
-        AppendMenuW(mb, MF_POPUP, help as usize, wp(&w("帮助")));
-        AppendMenuW(mb, MF_STRING, 70, wp(&w("AI 助手\tCtrl+I")));
+        let mut stack: Vec<(u8, HMENU)> = Vec::new();
+        let n = MENU_ITEMS.len();
+        for i in 0..n {
+            let it = &MENU_ITEMS[i];
+            let has_child = i + 1 < n && MENU_ITEMS[i + 1].lvl > it.lvl;
+            while let Some(&(l, _h)) = stack.last() {
+                if l >= it.lvl { stack.pop(); } else { break; }
+            }
+            let mut cap = it.cap.to_string();
+            if cap != "-" {
+                cap = cap.replace('&', "");
+                if !it.acc.is_empty() {
+                    cap.push('\t');
+                    cap.push_str(it.acc);
+                }
+            }
+            let parent = if it.lvl == 0 { mb } else { stack.last().map(|x| x.1).unwrap_or(mb) };
+            if has_child {
+                let sub = CreatePopupMenu();
+                let cs = w(&cap);
+                AppendMenuW(parent, MF_POPUP, sub as usize, cs.as_ptr());
+                stack.push((it.lvl, sub));
+            } else if cap == "-" {
+                AppendMenuW(parent, MF_SEPARATOR, 0, std::ptr::null());
+            } else {
+                let flags = if it.id == 0 { MF_STRING | MF_GRAYED } else { MF_STRING };
+                let cs = w(&cap);
+                AppendMenuW(parent, flags, it.id, cs.as_ptr());
+            }
+        }
         mb
     }
 }
 
-// ---------------- 布局 ----------------
+// ---------------- 5.11 版式常数与原版控件 ----------------
+const H_BAND: i32 = 56;
+const W_LEFT: i32 = 193;
+const H_MSG: i32 = 183;
+const H_STATUS: i32 = 20;
+const W_SPLIT: i32 = 4;
+const TAB_HEAD: i32 = 24;
+
+const CBS_DROPDOWNLIST: u32 = 0x3;
+const BS_PUSHBUTTON: u32 = 0x0;
+const SS_ETCHEDVERT: u32 = 0x20;
+const LVS_REPORT: u32 = 0x1;
+const SBARS_SIZEGRIP: u32 = 0x100;
+const TVS_HASLINES: u32 = 0x2;
+const TVS_LINESATROOT: u32 = 0x4;
+const TVS_HASBUTTONS: u32 = 0x1;
+
+const TCM_GETCURSEL: u32 = 0x130B;
+const TCM_INSERTITEMW: u32 = 0x133E;
+const TCM_SETCURSEL: u32 = 0x130C;
+const TCM_DELETEALLITEMS: u32 = 0x1309;
+const TCN_SELCHANGE: i32 = -551;
+const LVM_INSERTCOLUMNW: u32 = 0x1061;
+const LVM_INSERTITEMW: u32 = 0x104D;
+const LVM_DELETEALLITEMS: u32 = 0x1009;
+const TVM_INSERTITEMW: u32 = 0x1132;
+const TVM_GETNEXTITEM: u32 = 0x110A;
+const TVM_DELETEITEM: u32 = 0x1101;
+const TVGN_CHILD: u32 = 4;
+const SB_SETPARTS: u32 = 0x0404;
+const SB_SETTEXTW: u32 = 0x040B;
+const TVI_ROOT: isize = -0x10000;
+const TVI_LAST: isize = -0xFFFE;
+
+#[repr(C)]
+struct INITCOMMONCONTROLSEX { dw_size: u32, dw_icc: u32 }
+#[repr(C)]
+struct TCITEMW { mask: u32, state: u32, state_mask: u32, text: *mut u16, cch: i32, image: i32 }
+#[repr(C)]
+struct NMHDR444 { from: isize, id: usize, code: u32 }
+#[repr(C)]
+struct LVCOLUMNW { mask: u32, fmt: i32, cx: i32, text: *mut u16, cch: i32, sub: i32, image: i32, order: i32, cx_min: i32, cx_def: i32, cx_ideal: i32 }
+#[repr(C)]
+struct LVITEMW { mask: u32, i_item: i32, i_sub: i32, state: u32, state_mask: u32, text: *mut u16, cch: i32, image: i32, lparam: isize, indent: i32, group: i32, cols: i32, pcols: *mut u32, pcolfmt: *mut i32, group_id: i32 }
+#[repr(C)]
+struct TVITEMW { mask: u32, hitem: isize, state: u32, state_mask: u32, text: *mut u16, cch: i32, image: i32, sel_image: i32, children: i32, lparam: isize }
+#[repr(C)]
+struct TVINSERTSTRUCTW { parent: isize, after: isize, item: TVITEMW }
+
+#[link(name = "comctl32")]
+extern "system" {
+    fn InitCommonControlsEx(p: *const INITCOMMONCONTROLSEX) -> i32;
+}
+
+pub struct TB444 { pub x: i32, pub y: i32, pub w: i32, pub h: i32, pub kind: u8, pub cap: &'static str }
+pub static TB_ITEMS: &[TB444] = &[
+    TB444 { x: 11, y: 2, w: 23, h: 22, kind: 0, cap: "N" },
+    TB444 { x: 34, y: 2, w: 23, h: 22, kind: 0, cap: "O" },
+    TB444 { x: 57, y: 2, w: 23, h: 22, kind: 0, cap: "S" },
+    TB444 { x: 80, y: 2, w: 23, h: 22, kind: 0, cap: "SA" },
+    TB444 { x: 103, y: 2, w: 23, h: 22, kind: 0, cap: "X" },
+    TB444 { x: 126, y: 2, w: 23, h: 22, kind: 0, cap: "XA" },
+    TB444 { x: 149, y: 2, w: 8, h: 22, kind: 1, cap: "" },
+    TB444 { x: 157, y: 2, w: 23, h: 22, kind: 0, cap: "P" },
+    TB444 { x: 464, y: 2, w: 23, h: 22, kind: 0, cap: "C" },
+    TB444 { x: 487, y: 2, w: 23, h: 22, kind: 0, cap: "R" },
+    TB444 { x: 510, y: 2, w: 23, h: 22, kind: 0, cap: "CR" },
+    TB444 { x: 533, y: 2, w: 23, h: 22, kind: 0, cap: "RB" },
+    TB444 { x: 556, y: 2, w: 8, h: 22, kind: 1, cap: "" },
+    TB444 { x: 564, y: 2, w: 23, h: 22, kind: 0, cap: "D" },
+    TB444 { x: 587, y: 2, w: 8, h: 22, kind: 1, cap: "" },
+    TB444 { x: 595, y: 2, w: 23, h: 22, kind: 0, cap: "#" },
+    TB444 { x: 618, y: 2, w: 8, h: 22, kind: 1, cap: "" },
+    TB444 { x: 626, y: 2, w: 23, h: 22, kind: 0, cap: "PA" },
+    TB444 { x: 649, y: 2, w: 23, h: 22, kind: 0, cap: "PI" },
+    TB444 { x: 373, y: 2, w: 23, h: 22, kind: 0, cap: "+" },
+    TB444 { x: 396, y: 2, w: 23, h: 22, kind: 0, cap: "-" },
+    TB444 { x: 419, y: 2, w: 8, h: 22, kind: 1, cap: "" },
+    TB444 { x: 427, y: 2, w: 23, h: 22, kind: 0, cap: "O" },
+    TB444 { x: 196, y: 2, w: 23, h: 22, kind: 0, cap: "U" },
+    TB444 { x: 219, y: 2, w: 23, h: 22, kind: 0, cap: "R" },
+    TB444 { x: 256, y: 2, w: 23, h: 22, kind: 0, cap: "F" },
+    TB444 { x: 279, y: 2, w: 23, h: 22, kind: 0, cap: "RP" },
+    TB444 { x: 302, y: 2, w: 8, h: 22, kind: 1, cap: "" },
+    TB444 { x: 310, y: 2, w: 23, h: 22, kind: 0, cap: "FN" },
+    TB444 { x: 333, y: 2, w: 23, h: 22, kind: 0, cap: "GL" },
+    TB444 { x: 11, y: 30, w: 23, h: 22, kind: 0, cap: "I" },
+    TB444 { x: 34, y: 30, w: 23, h: 22, kind: 0, cap: "BM" },
+    TB444 { x: 57, y: 30, w: 23, h: 22, kind: 0, cap: "G" },
+    TB444 { x: 95, y: 30, w: 350, h: 21, kind: 2, cap: "" },
+    TB444 { x: 445, y: 30, w: 350, h: 21, kind: 2, cap: "" },
+    TB444 { x: 686, y: 2, w: 250, h: 21, kind: 2, cap: "" },
+];
+
+
+pub static TB_IDS: &[usize] = &[1, 2, 3, 3, 98, 98, 0, 0, 10, 11, 12, 14, 0, 0, 0, 99, 0, 0, 0, 0, 0, 0, 60, 0, 0, 5, 5, 0, 5, 5, 0, 0, 0, 0, 0, 0];
+
+unsafe fn tab_add(tab: HWND, text: &str) {
+    let ws = w(text);
+    let it = TCITEMW {
+        mask: 1,
+        state: 0,
+        state_mask: 0,
+        text: ws.as_ptr() as *mut u16,
+        cch: ws.len() as i32,
+        image: -1,
+    };
+    let mut it2 = it;
+    SendMessageW(tab, TCM_INSERTITEMW, 0xFFFF_FFFFu64 as usize, &mut it2 as *mut TCITEMW as isize);
+}
+
+unsafe fn tree_add(tree: HWND, parent: isize, text: &str) -> isize {
+    let ws = w(text);
+    let mut tv = TVINSERTSTRUCTW {
+        parent,
+        after: TVI_LAST,
+        item: TVITEMW {
+            mask: 1,
+            hitem: 0,
+            state: 0,
+            state_mask: 0,
+            text: ws.as_ptr() as *mut u16,
+            cch: ws.len() as i32,
+            image: 0,
+            sel_image: 0,
+            children: 0,
+            lparam: 0,
+        },
+    };
+    SendMessageW(tree, TVM_INSERTITEMW, 0, &mut tv as *mut TVINSERTSTRUCTW as isize)
+}
+
+unsafe fn lv_col(lv: HWND, i: i32, text: &str, cx: i32) {
+    let ws = w(text);
+    let mut c = LVCOLUMNW {
+        mask: 1 | 2 | 4,
+        fmt: 0,
+        cx,
+        text: ws.as_ptr() as *mut u16,
+        cch: ws.len() as i32,
+        sub: i,
+        image: 0,
+        order: 0,
+        cx_min: 0,
+        cx_def: 0,
+        cx_ideal: 0,
+    };
+    SendMessageW(lv, LVM_INSERTCOLUMNW, i as usize, &mut c as *mut LVCOLUMNW as isize);
+}
+
+unsafe fn lv_row(lv: HWND, row: i32, text: &str) {
+    let ws = w(text);
+    let mut it = LVITEMW {
+        mask: 1,
+        i_item: row,
+        i_sub: 0,
+        state: 0,
+        state_mask: 0,
+        text: ws.as_ptr() as *mut u16,
+        cch: ws.len() as i32,
+        image: 0,
+        lparam: 0,
+        indent: 0,
+        group: 0,
+        cols: 0,
+        pcols: std::ptr::null_mut(),
+        pcolfmt: std::ptr::null_mut(),
+        group_id: 0,
+    };
+    SendMessageW(lv, LVM_INSERTITEMW, 0, &mut it as *mut LVITEMW as isize);
+}
+
+// ---------------- 布局（照 5.11 的 ClientWidth 999 / ClientHeight 680 折算）----------------
 fn layout(hwnd: HWND) {
     unsafe {
         let c = match &CTX {
@@ -851,27 +1214,40 @@ fn layout(hwnd: HWND) {
         GetClientRect(hwnd, &mut r);
         let cw = r.right - r.left;
         let ch = r.bottom - r.top;
-        let status_h = 24;
-        let log_h = (ch as f32 * 0.32) as i32;
-        let edit_h = ch - status_h - log_h - 8;
-        let tab_h = 28;
-        let mw = cw - if AI_SHOWN { AI_PANEL_W } else { 0 };
-        SetWindowPos(c.gutter, 0, 4, tab_h + 2, 42, edit_h - tab_h, 0);
-        SetWindowPos(c.edit, 0, 50, tab_h + 2, mw - 54, edit_h - tab_h, 0);
-        SetWindowPos(c.prog, 0, 4, 4 + edit_h + 2, mw - 8, 6, 0);
-        SetWindowPos(c.log, 0, 4, 4 + edit_h + 10, mw - 8, log_h - 14, 0);
-        SetWindowPos(c.status, 0, 0, ch - status_h, cw, status_h, 0);
+        let msg_top = ch - H_STATUS - H_MSG;
+        let body_top = H_BAND;
+        let body_h = msg_top - body_top;
+        SetWindowPos(c.band, 0, 0, 0, cw, H_BAND, 0);
+        SetWindowPos(c.tab_left, 0, 0, body_top, W_LEFT, body_h, 0);
+        SetWindowPos(c.split_left, 0, W_LEFT, body_top, W_SPLIT, body_h, 0);
+        let ai = if AI_SHOWN { AI_PANEL_W } else { 0 };
+        let ex = W_LEFT + W_SPLIT;
+        let ew = cw - ex - ai;
+        SetWindowPos(c.tab_edit, 0, ex, body_top, ew, body_h, 0);
+        let inner_h = body_h - TAB_HEAD - 6;
+        SetWindowPos(c.gutter, 0, 6, TAB_HEAD, 44, inner_h, 0);
+        SetWindowPos(c.edit, 0, 52, TAB_HEAD, ew - 58, inner_h, 0);
+        SetWindowPos(c.split_bottom, 0, 0, msg_top - 3, cw, 3, 0);
+        SetWindowPos(c.tab_msg, 0, 0, msg_top, cw, H_MSG, 0);
+        SetWindowPos(c.lv_msg, 0, 4, TAB_HEAD, cw - 12, H_MSG - TAB_HEAD - 6, 0);
+        SetWindowPos(c.log, 0, 4, TAB_HEAD, cw - 12, H_MSG - TAB_HEAD - 6, 0);
+        SetWindowPos(c.prog, 0, 8, TAB_HEAD + 40, 144, 24, 0);
+        SetWindowPos(c.status, 0, 0, ch - H_STATUS, cw, H_STATUS, 0);
         if AI_SHOWN {
-            let x = mw + 2;
-            let aih = ch - status_h - 6;
-            SetWindowPos(c.ai_log, 0, x, 4, AI_PANEL_W - 6, aih - 96, 0);
-            SetWindowPos(c.ai_in, 0, x, aih - 90, AI_PANEL_W - 6, 56, 0);
-            SetWindowPos(c.ai_btn, 0, x + AI_PANEL_W - 96, aih - 30, 92, 28, 0);
+            let x = ex + ew + 2;
+            SetWindowPos(c.ai_log, 0, x, body_top, AI_PANEL_W - 6, body_h - 96, 0);
+            SetWindowPos(c.ai_in, 0, x, body_top + body_h - 90, AI_PANEL_W - 6, 56, 0);
+            SetWindowPos(c.ai_btn, 0, x + AI_PANEL_W - 96, body_top + body_h - 30, 92, 28, 0);
         }
     }
 }
 
 // ---------------- 行号 + 语法高亮 ----------------
+const WM_NOTIFY: u32 = 0x004E;
+const WM_SETREDRAW: u32 = 0x000B;
+const MF_GRAYED: u32 = 0x0000_0001;
+const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+const SS_ETCHEDHORZ: u32 = 0x10;
 const MSG_SETEVENTMASK: u32 = 0x445;
 const MSG_GETFIRSTVISIBLELINE: u32 = 0xCE;
 const MSG_LINESCROLL: u32 = 0xB6;
@@ -1110,54 +1486,141 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
         WM_CREATE => {
             let hinst = GetModuleHandleW(std::ptr::null());
             LoadLibraryW(wp(&w("riched20.dll")));
-            let font = CreateFontW(
-                -14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wp(&w("Consolas")),
-            );
-            let edit = CreateWindowExW(
-                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_BORDER,
-                wp(&w("RICHEDIT20W")),
+            let icc = INITCOMMONCONTROLSEX { dw_size: 8, dw_icc: 0x1 | 0x2 | 0x4 | 0x8 | 0x20 };
+            InitCommonControlsEx(&icc);
+            // 5.11 主窗体字体：MS Sans Serif -11（TextHeight 13）
+            let font = CreateFontW(-11, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wp(&w("MS Sans Serif")));
+
+            // ---- 顶部工具条带（原版 TControlBar，高 56，两排）----
+            let band = CreateWindowExW(
+                0,
+                wp(&w("STATIC")),
                 std::ptr::null(),
-                ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN,
-                0, 0, 100, 100, h, 0, hinst, std::ptr::null_mut(),
+                WS_CHILD | WS_VISIBLE | SS_LEFT,
+                0, 0, 999, H_BAND, h, 400, hinst, std::ptr::null_mut(),
             );
-            SendMessageW(edit, WM_SETFONT, font as WPARAM, 1);
-            SendMessageW(edit, EM_SETBKGNDCOLOR, 0, RGB_WHITE as LPARAM);
+            for (i, t) in TB_ITEMS.iter().enumerate() {
+                let (cls, style) = match t.kind {
+                    2 => ("COMBOBOX", CBS_DROPDOWNLIST | WS_VSCROLL),
+                    1 => ("STATIC", SS_ETCHEDVERT),
+                    _ => ("BUTTON", BS_PUSHBUTTON),
+                };
+                let ctl = CreateWindowExW(
+                    0,
+                    wp(&w(cls)),
+                    wp(&w(t.cap)),
+                    WS_CHILD | WS_VISIBLE | style,
+                    t.x, t.y, t.w, t.h, band, (500 + i) as isize, hinst, std::ptr::null_mut(),
+                );
+                SendMessageW(ctl, WM_SETFONT, font as WPARAM, 1);
+            }
+
+            // ---- 左侧 TPageControl（Project / Classes / Debug）----
+            let tab_left = CreateWindowExW(
+                0, wp(&w("SysTabControl32")), std::ptr::null(),
+                WS_CHILD | WS_VISIBLE, 0, H_BAND, W_LEFT, 418, h, 201, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(tab_left, WM_SETFONT, font as WPARAM, 1);
+            tab_add(tab_left, "Project");
+            tab_add(tab_left, "Classes");
+            tab_add(tab_left, "Debug");
+            let tree = CreateWindowExW(
+                WS_EX_CLIENTEDGE, wp(&w("SysTreeView32")), std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | TVS_HASLINES | TVS_LINESATROOT | TVS_HASBUTTONS,
+                2, TAB_HEAD, W_LEFT - 8, 300, tab_left, 210, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(tree, WM_SETFONT, font as WPARAM, 1);
+
+            let split_left = CreateWindowExW(
+                0, wp(&w("STATIC")), std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | SS_ETCHEDVERT,
+                W_LEFT, H_BAND, W_SPLIT, 418, h, 204, hinst, std::ptr::null_mut(),
+            );
+
+            // ---- 中间编辑器 TPageControl（原版这里也是 TSynEdit 页签）----
+            let tab_edit = CreateWindowExW(
+                0, wp(&w("SysTabControl32")), std::ptr::null(),
+                WS_CHILD | WS_VISIBLE, W_LEFT + W_SPLIT, H_BAND, 800, 418, h, 200, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(tab_edit, WM_SETFONT, font as WPARAM, 1);
 
             let gutter = CreateWindowExW(
                 WS_CHILD | WS_VISIBLE,
                 wp(&w("RICHEDIT20W")),
                 std::ptr::null(),
                 ES_MULTILINE | ES_READONLY,
-                0, 0, 42, 100, h, 0, hinst, std::ptr::null_mut(),
+                4, TAB_HEAD, 44, 300, tab_edit, 0, hinst, std::ptr::null_mut(),
             );
             SendMessageW(gutter, WM_SETFONT, font as WPARAM, 1);
             SendMessageW(gutter, EM_SETBKGNDCOLOR, 0, 0x00F0_F0F0 as LPARAM);
             SendMessageW(gutter, MSG_SETEVENTMASK, 0, 0);
+
+            let edit = CreateWindowExW(
+                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL,
+                wp(&w("RICHEDIT20W")),
+                std::ptr::null(),
+                ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN,
+                48, TAB_HEAD, 400, 300, tab_edit, 0, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(edit, WM_SETFONT, font as WPARAM, 1);
+            SendMessageW(edit, EM_SETBKGNDCOLOR, 0, RGB_WHITE as LPARAM);
             SendMessageW(edit, MSG_SETEVENTMASK, 0, EVENTMASK_CHANGE_SCROLL as LPARAM);
 
+            // ---- 底部 MessageControl（6 页：Compiler / Resource / Compile log / Debugging / Find results / Close）----
+            let split_bottom = CreateWindowExW(
+                0, wp(&w("STATIC")), std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ,
+                0, 474, 999, 3, h, 205, hinst, std::ptr::null_mut(),
+            );
+            let tab_msg = CreateWindowExW(
+                0, wp(&w("SysTabControl32")), std::ptr::null(),
+                WS_CHILD | WS_VISIBLE, 0, 477, 999, H_MSG, h, 202, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(tab_msg, WM_SETFONT, font as WPARAM, 1);
+            tab_add(tab_msg, "Compiler");
+            tab_add(tab_msg, "Resource");
+            tab_add(tab_msg, "Compile log");
+            tab_add(tab_msg, "Debugging");
+            tab_add(tab_msg, "Find results");
+            tab_add(tab_msg, "Close");
+
+            let lv_msg = CreateWindowExW(
+                WS_EX_CLIENTEDGE, wp(&w("SysListView32")), std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | LVS_REPORT,
+                4, TAB_HEAD, 900, 140, tab_msg, 211, hinst, std::ptr::null_mut(),
+            );
+            SendMessageW(lv_msg, WM_SETFONT, font as WPARAM, 1);
+            lv_col(lv_msg, 0, "Message", 520);
+            lv_col(lv_msg, 1, "File", 300);
+            lv_col(lv_msg, 2, "Line", 60);
+
             let prog = CreateWindowExW(
-                WS_CHILD | WS_VISIBLE, wp(&w("msctls_progress32")), std::ptr::null(),
-                0, 0, 0, 100, 6, h, 0, hinst, std::ptr::null_mut(),
+                WS_CHILD, wp(&w("msctls_progress32")), std::ptr::null(),
+                0, 8, TAB_HEAD + 40, 144, 24, tab_msg, 0, hinst, std::ptr::null_mut(),
             );
             SendMessageW(prog, PBM_SETRANGE, 0, (100 << 16) as LPARAM);
 
             let log = CreateWindowExW(
-                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_BORDER,
+                WS_CHILD | WS_VSCROLL,
                 wp(&w("RICHEDIT20W")),
                 std::ptr::null(),
                 ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-                0, 0, 100, 100, h, 0, hinst, std::ptr::null_mut(),
+                4, TAB_HEAD, 900, 140, tab_msg, 0, hinst, std::ptr::null_mut(),
             );
             SendMessageW(log, WM_SETFONT, font as WPARAM, 1);
             SendMessageW(log, EM_SETBKGNDCOLOR, 0, RGB_WHITE as LPARAM);
 
+            // ---- 状态栏（4 段，和原版一样）----
             let status = CreateWindowExW(
-                WS_CHILD | WS_VISIBLE | SS_SUNKEN, wp(&w("STATIC")), wp(&w("就绪")), SS_LEFT,
-                0, 0, 100, 24, h, 0, hinst, std::ptr::null_mut(),
+                0, wp(&w("msctls_statusbar32")), wp(&w("就绪")),
+                WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
+                0, 660, 999, H_STATUS, h, 203, hinst, std::ptr::null_mut(),
             );
             SendMessageW(status, WM_SETFONT, font as WPARAM, 1);
+            let parts: [i32; 4] = [200, 500, 740, -1];
+            SendMessageW(status, SB_SETPARTS, 4, parts.as_ptr() as isize);
 
-            // ---- AI 侧边栏控件（默认隐藏，菜单“AI 助手”开关）----
+            // ---- AI 侧边栏（本作新增，默认隐藏）----
             let ai_log = CreateWindowExW(
                 WS_CHILD | WS_VSCROLL | WS_BORDER,
                 wp(&w("RICHEDIT20W")),
@@ -1196,8 +1659,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
                 ai_log,
                 ai_in,
                 ai_btn,
+                band,
+                tab_edit,
+                tab_left,
+                tab_msg,
+                tree,
+                lv_msg,
+                split_left,
+                split_bottom,
             });
-            // 子类化日志控件，接管点击
             LOG_OLD_PROC = SetWindowLongPtrW(log, GWLP_WNDPROC, log_subclass as isize);
             LOG_SUBCLASSED = true;
 
@@ -1359,6 +1829,27 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
                     }
                     SendMessageW(c.ai_log, WM_SETREDRAW, 1, 0);
                     InvalidateRect(c.ai_log, std::ptr::null(), 0);
+                }
+            }
+            0
+        }
+        WM_NOTIFY => {
+            unsafe {
+                let hdr = &*(lparam as *const NMHDR444);
+                if hdr.code as i32 == TCN_SELCHANGE {
+                    if hdr.id == 200 {
+                        let sel = SendMessageW(hdr.from as HWND, TCM_GETCURSEL, 0, 0) as usize;
+                        if sel < DOCS.len() {
+                            switch_to(sel);
+                        }
+                    } else if hdr.id == 202 {
+                        let sel = SendMessageW(hdr.from as HWND, TCM_GETCURSEL, 0, 0) as i32;
+                        if let Some(c) = &CTX {
+                            let is_log = if sel == 2 { 5 } else { 0 };
+                            ShowWindow(c.log, is_log);
+                            ShowWindow(c.prog, is_log);
+                        }
+                    }
                 }
             }
             0
@@ -1615,6 +2106,12 @@ unsafe extern "system" fn find_proc(h: HWND, m: u32, wp_: WPARAM, lp: LPARAM) ->
         }
         WM_COMMAND => {
             match wp_ & 0xFFFF {
+                n if n >= 500 && n < 500 + TB_ITEMS.len() => {
+                    let id = TB_IDS[n - 500];
+                    if id != 0 {
+                        SendMessageW(h, WM_COMMAND, id, 0);
+                    }
+                }
                 311 => find_next(),
                 312 => replace_one(),
                 313 => replace_all(),
@@ -1742,7 +2239,7 @@ fn main() {
             class_name.as_ptr(),
             wp(&w("Orwell Dev-C++ (Rust)")),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-            CW_USEDEFAULT, CW_USEDEFAULT, 960, 720, 0, menu, hinst, std::ptr::null_mut(),
+            CW_USEDEFAULT, CW_USEDEFAULT, 999 + 16, 680 + 39, 0, menu, hinst, std::ptr::null_mut(),
         );
         if hwnd == 0 {
             return;
