@@ -43,11 +43,11 @@ jobs:
           path: /tmp/mingw.zip
           key: winlibs-${{ env.WINLIBS_TAG }}
 
-      - name: 装 NSIS
+      - name: 装 NSIS + Linux 端 mingw 交叉链接器
         if: steps.gate.outputs.skip == '0'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y nsis unzip
+          sudo apt-get install -y nsis unzip gcc-mingw-w64-x86-64
 
       - name: 下载并裁剪工具链（只留 C 编译器）
         if: steps.gate.outputs.skip == '0'
@@ -80,12 +80,12 @@ jobs:
           test -f $T/bin/gcc.exe
           test -f $T/libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1.exe
 
-      - name: 装 Rust + 交叉编译 orwell.exe
+      - name: 交叉编译 orwell.exe
         if: steps.gate.outputs.skip == '0'
         run: |
           rustup target add x86_64-pc-windows-gnu || true
-          export PATH="$PWD/payload/toolchain/bin:$PATH"
-          cargo build --release --target x86_64-pc-windows-gnu
+          cargo build --release --target x86_64-pc-windows-gnu 2>&1 | tee /tmp/build.log | tail -20
+          test -f target/x86_64-pc-windows-gnu/release/orwell.exe || (mkdir -p ci-diag && cp /tmp/build.log ci-diag/last.log && exit 1)
           mkdir -p dist
           cp target/x86_64-pc-windows-gnu/release/orwell.exe dist/orwell.exe
           ls -l dist/orwell.exe
