@@ -1,6 +1,6 @@
 # Orwell Dev-C++ (Rust) —— NSIS 安装器
 # 打包 orwell.exe + MinGW-w64 GCC 工具链（toolchain\bin\gcc.exe）
-# 程序自己会在同目录找 toolchain\bin\gcc.exe，所以不往系统 PATH 里塞东西（PATH 那条只是顺手，非必需）。
+# 程序自己会在同目录找 toolchain\bin\gcc.exe。
 
 Unicode true
 
@@ -62,13 +62,12 @@ Section "MinGW-w64 GCC 工具链（必需）" SEC_MINGW
   SetOutPath "$INSTDIR\toolchain"
   File /r "../payload/toolchain/*.*"
 
-  IfFileExists "$INSTDIR\toolchain\bin\gcc.exe" gccOk gccMissing
-  gccMissing:
+  IfFileExists "$INSTDIR\toolchain\bin\gcc.exe" toolchainOK toolchainBad
+  toolchainBad:
     MessageBox MB_ICONEXCLAMATION|MB_OK "警告：工具链没落到位，orwell.exe 会找不到 gcc。$$
 安装目录：$INSTDIR"
-  gccOk:
+  toolchainOK:
 
-  ; 顺带给系统 PATH 加一条（程序自身不依赖），只加一次，重复安装不叠
   ReadRegStr $0 HKLM "Software\OrwellDevCppRust" "PathAdded"
   ${If} $0 != "$INSTDIR\toolchain\bin"
     ReadRegStr $1 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path"
