@@ -10,7 +10,7 @@ Orwell Dev-C++ 的 Rust 全量重写。alpha 0.1，Win32 原生，Windows 7 SP1 
 - 浏览文件页（能看到大小和提交记录）：https://github.com/xiaowu152/rust-dev-cpp/blob/main/dist/orwell.exe
 - **校验用 MD5**：https://github.com/xiaowu152/rust-dev-cpp/raw/main/dist/orwell.exe.md5
 
-下完先对一下：`361,984` 字节，MD5 `317a944fd5f9191af80df24f972e97cb`。对不上就是下载残了，重下。
+下完先对一下：`361,984` 字节，MD5 `d3c799992ec2cc4cebf697683536f4a7`。对不上就是下载残了，重下。
 
 ## 这不是 Mini IDE
 
@@ -48,17 +48,18 @@ cargo build --target x86_64-pc-windows-gnu --release
 ```
 
 Win7 本机：锁 Rust 1.77（1.78 起官方不再支持 Win7 目标），target 用 `x86_64-pc-windows-gnu`。
+仓库自带的 `build-exe` 工作流就是这个流程：ubuntu-22.04 + gcc-mingw-w64 + Rust 1.77，产物直接提交到 `dist/`。
 
 ## 产物
 
-- `dist/orwell.exe` 361,984 字节 / MD5 `317a944fd5f9191af80df24f972e97cb`
-- 依赖 DLL：ADVAPI32 / bcrypt / comdlg32 / GDI32 / KERNEL32 / msvcrt / ntdll / USER32，全部 Win7 自带
+- `dist/orwell.exe` 361,984 字节 / MD5 `d3c799992ec2cc4cebf697683536f4a7`（Actions 构建，与本地构建字节数一致，哈希不同属于正常）
+- 依赖 DLL：ADVAPI32 / bcrypt / comdlg32 / GDI32 / KERNEL32 / msvcrt / ntdll / USER32，全部 Win7 自带（CI 已把 UCRT / api-ms-win 导入当作硬性失败）
 
 ## 结构
 
 - `src/win.rs` — 全部 Win32 FFI 与常量
 - `src/main.rs` — 业务逻辑
-- `dist/` — 可执行文件（由 `commit-exe` 工作流一次写入，与源码同一 commit 树）
+- `dist/` — 可执行文件（由 `build-exe` 工作流一次写入）
 
 ## 状态
 
