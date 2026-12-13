@@ -1,20 +1,24 @@
 # Orwell Dev-C++ (Rust) —— NSIS 安装器
 # 打包 orwell.exe + MinGW-w64 GCC 工具链（toolchain\bin\gcc.exe）
 
+!ifndef APPVER
+  !define APPVER "1.0.0-alpha"
+!endif
+
 Unicode true
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "WinMessages.nsh"
 
-Name "Orwell Dev-C++ (Rust) alpha 0.1"
-OutFile "../dist/orwell-setup-0.1.0-alpha.1.exe"
+Name "Orwell Dev-C++ (Rust) ${APPVER}"
+OutFile "../dist/orwell-setup-${APPVER}.exe"
 InstallDir "$PROGRAMFILES64\Orwell Dev-C++ Rust"
 InstallDirRegKey HKLM "Software\OrwellDevCppRust" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
-BrandingText "Orwell Dev-C++ (Rust) 0.1.0-alpha.1"
+BrandingText "Orwell Dev-C++ (Rust) ${APPVER}"
 ShowInstDetails show
 
 !define MUI_ABORTWARNING
@@ -31,9 +35,11 @@ ShowInstDetails show
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-VIProductVersion "0.1.0.1"
+VIProductVersion "1.0.0.0"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductName" "Orwell Dev-C++ (Rust)"
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "1.0.0-alpha"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "Orwell Dev-C++ Rust Installer"
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileVersion" "1.0.0.0"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "LegalCopyright" "GPL-2.0"
 
 Section "MainProgram" SEC_APP
@@ -43,8 +49,8 @@ Section "MainProgram" SEC_APP
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKLM "Software\OrwellDevCppRust" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayName" "Orwell Dev-C++ (Rust) alpha 0.1"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayVersion" "0.1.0-alpha.1"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayName" "Orwell Dev-C++ (Rust) ${APPVER}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayVersion" "${APPVER}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "Publisher" "xiaowu152"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "DisplayIcon" "$INSTDIR\orwell.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrwellDevCppRust" "UninstallString" '"$INSTDIR\uninstall.exe"'
