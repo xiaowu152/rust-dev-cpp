@@ -449,7 +449,10 @@ fn collect_srcs(dir: &std::path::Path, cur: &str) -> Vec<String> {
             let p = e.path();
             let is_c = p
                 .extension()
-                .map(|x| x.eq_ignore_ascii_case("c"))
+                .map(|x| {
+                    let e = x.to_string_lossy().to_ascii_lowercase();
+                    e == "c" || e == "cpp" || e == "cc" || e == "cxx"
+                })
                 .unwrap_or(false);
             if is_c {
                 if let Some(n) = p.file_name() {
@@ -473,10 +476,22 @@ fn ensure_makefile(dir: &std::path::Path, src_name: &str, target: &str) -> Resul
     }
     let cflags = read_cfg("CFLAGS", "-std=gnu99 -O2");
     let ldflags = read_cfg("LDFLAGS", "");
-    let srcs = collect_srcs(dir, src_name).join(" ");
-    let text = format!(
-        "# 由 Orwell Dev-C++ 自动生成\n# 只生成一次；要改就改这个文件，或改 orwell.cfg\nCC ?= gcc\nCFLAGS := {cflags}\nLDFLAGS := {ldflags}\nTARGET := {target}\nSRCS := {srcs}\n\nall: $(TARGET)\n\n$(TARGET): $(SRCS)\n\t$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)\n\nclean:\n\trm -f $(TARGET) *.o\n"
-    );
+    let srcs_v = collect_srcs(dir, src_name);
+    let has_cpp = srcs_v.iter().any(|s| {
+        let l = s.to_ascii_lowercase();
+        l.ends_with(".cpp") || l.ends_with(".cc") || l.ends_with(".cxx")
+    });
+    let srcs = srcs_v.join(" ");
+    let text = if has_cpp {
+        let cxxflags = read_cfg("CXXFLAGS", "-std=gnu++17 -O2");
+        format!(
+            "# 由 Rust Dev-C++ 自动生成（C++ 实验模式）\n# 只生成一次；要改就改这个文件，或改 orwell.cfg\nCXX ?= g++\nCXXFLAGS := {cxxflags}\nLDFLAGS := {ldflags} -lstdc++\nTARGET := {target}\nSRCS := {srcs}\n\nall: $(TARGET)\n\n$(TARGET): $(SRCS)\n\t$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS)\n\nclean:\n\trm -f $(TARGET) *.o\n"
+        )
+    } else {
+        format!(
+            "# 由 Rust Dev-C++ 自动生成\n# 只生成一次；要改就改这个文件，或改 orwell.cfg\nCC ?= gcc\nCFLAGS := {cflags}\nLDFLAGS := {ldflags}\nTARGET := {target}\nSRCS := {srcs}\n\nall: $(TARGET)\n\n$(TARGET): $(SRCS)\n\t$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)\n\nclean:\n\trm -f $(TARGET) *.o\n"
+        )
+    };
     std::fs::write(&mk, text).map_err(|e| format!("写 Makefile 失败: {e}"))?;
     Ok(true)
 }
