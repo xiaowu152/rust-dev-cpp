@@ -13,8 +13,8 @@ permissions:
   contents: write
 
 env:
-  NEW_TAG: v0.1.0-alpha.4
-  OLD_TAG: v0.1.0-alpha.3
+  NEW_TAG: v0.1.0-alpha.5
+  OLD_TAG: v0.1.0-alpha.4
   WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
   WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
 
@@ -78,6 +78,7 @@ jobs:
           rm -f $T/lib/libpython*.a $T/x86_64-w64-mingw32/lib/libpython*.a
           du -sh $T
           test -f $T/bin/gcc.exe
+          test -f $T/bin/mingw32-make.exe
           test -f $T/libexec/gcc/x86_64-w64-mingw32/16.2.0/cc1.exe
 
       - name: 交叉编译 orwell.exe
@@ -85,7 +86,7 @@ jobs:
         run: |
           rustup target add x86_64-pc-windows-gnu || true
           cargo build --release --target x86_64-pc-windows-gnu 2>&1 | tee /tmp/build.log | tail -20
-          test -f target/x86_64-pc-windows-gnu/release/orwell.exe || (mkdir -p ci-diag && cp /tmp/build.log ci-diag/last.log && exit 1)
+          test -f target/x86_64-pc-windows-gnu/release/orwell.exe || (cp /tmp/build.log ci-diag-last.log; exit 1)
           mkdir -p dist
           cp target/x86_64-pc-windows-gnu/release/orwell.exe dist/orwell.exe
           ls -l dist/orwell.exe
@@ -96,10 +97,10 @@ jobs:
         run: |
           mkdir -p dist
           makensis -V2 installer/orwell.nsi
-          mv dist/orwell-setup-0.1.0-alpha.1.exe dist/orwell-setup-0.1.0-alpha.4.exe
-          md5sum dist/orwell-setup-0.1.0-alpha.4.exe | tee dist/orwell-setup.md5
-          echo "SIZE=$(stat -c%s dist/orwell-setup-0.1.0-alpha.4.exe)" | tee -a dist/orwell-setup.md5
-          file dist/orwell-setup-0.1.0-alpha.4.exe
+          mv dist/orwell-setup-0.1.0-alpha.1.exe dist/orwell-setup-0.1.0-alpha.5.exe
+          md5sum dist/orwell-setup-0.1.0-alpha.5.exe | tee dist/orwell-setup.md5
+          echo "SIZE=$(stat -c%s dist/orwell-setup-0.1.0-alpha.5.exe)" | tee -a dist/orwell-setup.md5
+          file dist/orwell-setup-0.1.0-alpha.5.exe
 
       - name: 作废旧版
         if: steps.gate.outputs.skip == '0'
@@ -114,13 +115,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat > /tmp/notes.md <<'EOF'
-          Orwell Dev-C++ Rust 重写 · alpha 0.1 内部版本 4
+          Orwell Dev-C++ Rust 重写 · alpha 0.1 内部版本 5
 
-          - 新增「用 Makefile 构建」(F12)：在源文件目录跑 mingw32-make，输出进日志、参与错误高亮
-          - 安装包 ~59MB：只保留 C 编译器，去掉 C++/ObjC/Fortran/LTO 后端、GDB、CMake、文档
-          - 错误行红底高亮 / 警告黄底 / 日志红字 / 点日志跳转
-          - 自带 MinGW-w64 GCC + mingw32-make，装完直接能编 C
+          - 编译一律走 Makefile：目录没 Makefile 就自动生成。单文件也跑 mingw32-make，不再直呼 gcc
+          - 自定义 Makefile 会优先复用，不覆盖你的
+          - F12「用 Makefile 构建」仍然保留，只跑 make 不生成
+          - 安装包 ~59MB：只留 C 编译器 + mingw32-make
+          - 错误行红底 / 警告黄底 / 日志红字 / 点日志跳转
           EOF
-          gh release create "$NEW_TAG" --title "$NEW_TAG · alpha 0.1 build 4" --notes-file /tmp/notes.md --prerelease \
-            dist/orwell.exe dist/orwell-setup-0.1.0-alpha.4.exe dist/orwell-setup.md5
+          gh release create "$NEW_TAG" --title "$NEW_TAG · alpha 0.1 build 5" --notes-file /tmp/notes.md --prerelease \
+            dist/orwell.exe dist/orwell-setup-0.1.0-alpha.5.exe dist/orwell-setup.md5
           gh release view "$NEW_TAG" --json assets -q '.assets[] | "\(.name) \(.size)"'
