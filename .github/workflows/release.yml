@@ -133,10 +133,11 @@ jobs:
           fi
           echo "产物已含 AI 侧边栏"
 
-      - name: 打安装包
+      - name: 打安装包 + 源码包
         if: steps.gate.outputs.skip == '0'
         run: |
           makensis -V2 -DAPPVER=${{ steps.ver.outputs.app }} -DBUILD_NO=${{ steps.ver.outputs.build }} installer/orwell.nsi
+          zip -q -r dist/orwell-src-build${{ steps.ver.outputs.build }}.zip src Cargo.toml installer .github
           md5sum dist/orwell-setup-${{ steps.ver.outputs.app }}.exe | tee dist/orwell-setup.md5
           echo "SIZE=$(stat -c%s dist/orwell-setup-${{ steps.ver.outputs.app }}.exe)" | tee -a dist/orwell-setup.md5
 
@@ -167,15 +168,5 @@ jobs:
 
           Win7 前提：TLS 1.2（KB3140245 或 IE11）。
           EOF
-          gh release create "${{ steps.ver.outputs.tag }}" --title "Rust Dev-C++ | ${{ steps.ver.outputs.app }} build ${{ steps.ver.outputs.build }}" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-${{ steps.ver.outputs.app }}.exe dist/orwell-setup.md5
+          gh release create "${{ steps.ver.outputs.tag }}" --title "Rust Dev-C++ | ${{ steps.ver.outputs.app }} build ${{ steps.ver.outputs.build }}" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-${{ steps.ver.outputs.app }}.exe dist/orwell-setup.md5 dist/orwell-src-build${{ steps.ver.outputs.build }}.zip
           gh release view "${{ steps.ver.outputs.tag }}" --json assets -q '.assets[] | "\(.name) \(.size)"'
-
-      - name: 回写源码到 main
-        if: steps.gate.outputs.skip == '0'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
-          b64=$(base64 -w0 src/main.rs)
-          jq -n --arg m "chore: 回写 build ${{ steps.ver.outputs.build }} 源码" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
-          gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
