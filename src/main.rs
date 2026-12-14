@@ -1068,7 +1068,21 @@ const TVI_LAST: isize = -0xFFFE;
 #[repr(C)]
 struct INITCOMMONCONTROLSEX { dw_size: u32, dw_icc: u32 }
 #[repr(C)]
-struct TCITEMW { mask: u32, state: u32, state_mask: u32, text: *mut u16, cch: i32, image: i32 }
+// 注意：TCITEMW 里 dwState / dwStateMask 是 LPARAM（x64 下 8 字节），
+// 不是 DWORD。写成 u32 会让 pszText 偏 8 字节，控件去读一个整数当指针 → 启动就 0xC0000005。
+#[repr(C)]
+struct TCITEMW {
+    mask: u32,
+    _pad0: u32,
+    state: isize,
+    state_mask: isize,
+    text: *mut u16,
+    cch: i32,
+    image: i32,
+    sel_image: i32,
+    children: i32,
+    lparam: isize,
+}
 #[repr(C)]
 struct NMHDR444 { from: isize, id: usize, code: u32 }
 #[repr(C)]
@@ -1130,16 +1144,19 @@ pub static TB_IDS: &[usize] = &[1, 2, 3, 3, 98, 98, 0, 0, 10, 11, 12, 14, 0, 0, 
 
 unsafe fn tab_add(tab: HWND, text: &str) {
     let ws = w(text);
-    let it = TCITEMW {
-        mask: 1,
+    let mut it2 = TCITEMW {
+        mask: 1, // TCIF_TEXT
+        _pad0: 0,
         state: 0,
         state_mask: 0,
         text: ws.as_ptr() as *mut u16,
         cch: ws.len() as i32,
         image: -1,
+        sel_image: -1,
+        children: 0,
+        lparam: 0,
     };
-    let mut it2 = it;
-    SendMessageW(tab, TCM_INSERTITEMW, 0xFFFF_FFFFu64 as usize, &mut it2 as *mut TCITEMW as isize);
+    SendMessageW(tab, TCM_INSERTITEMW, (-1i32) as usize, &mut it2 as *mut TCITEMW as isize);
 }
 
 unsafe fn tree_add(tree: HWND, parent: isize, text: &str) -> isize {
@@ -1835,6 +1852,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wparam: WPARAM, lparam: LPARA
         }
         WM_NOTIFY => {
             unsafe {
+                if lparam == 0 {
+                    return 0;
+                }
                 let hdr = &*(lparam as *const NMHDR444);
                 if hdr.code as i32 == TCN_SELCHANGE {
                     if hdr.id == 200 {
