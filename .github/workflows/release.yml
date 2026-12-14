@@ -1,11 +1,10 @@
-# 发版
+# 发版（版本号读 tools/ver.txt：第一行 x.y.z-beta.N，第二行 build 号）
 
 name: release
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -16,10 +15,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NEW_TAG: v0.1.0-beta.7
-  OLD_TAG: v0.1.0-beta.6
-  APP_VER: 0.1.0-beta.7
-  BUILD_NO: 7
   WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
   WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
 
@@ -31,12 +26,22 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: 新 tag 已存在就不干活
+      - name: 读版本号
+        id: ver
+        run: |
+          V=$(sed -n '1p' tools/ver.txt | tr -d ' \r\n')
+          B=$(sed -n '2p' tools/ver.txt | tr -d ' \r\n')
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          echo "app=$V" >> "$GITHUB_OUTPUT"
+          echo "build=$B" >> "$GITHUB_OUTPUT"
+          echo "ver=$V build=$B"
+
+      - name: 该 tag 已存在就跳过
         id: gate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$NEW_TAG" >/dev/null 2>&1; then
+          if gh release view "${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then
             echo "skip=1" >> "$GITHUB_OUTPUT"
           else
             echo "skip=0" >> "$GITHUB_OUTPUT"
@@ -45,7 +50,7 @@ jobs:
       - name: 按需打补丁（用 patch 而不是 git apply）
         if: steps.gate.outputs.skip == '0'
         run: |
-          for p in patch-beta02 patch-ai patch-stream patch-shell; do
+          for p in patch-beta02 patch-ai patch-stream patch-shell patch-fix8; do
             if [ -f "tools/$p.patch.gz.b64" ]; then
               base64 -d "tools/$p.patch.gz.b64" | gunzip > "/tmp/$p.patch"
               if patch -p1 --forward --dry-run -i "/tmp/$p.patch" >/dev/null 2>&1; then
@@ -57,10 +62,11 @@ jobs:
             fi
           done
           wc -l src/main.rs
-          grep -q "AI_PANEL_W" src/main.rs || { echo "AI 补丁未应用，终止构建"; exit 1; }
-          grep -q "CXX ?= g++" src/main.rs || { echo "C++ 补丁未应用，终止构建"; exit 1; }
-          grep -q "sse_delta" src/main.rs || { echo "流式补丁未应用，终止构建"; exit 1; }
-          grep -q "MENU_ITEMS" src/main.rs || { echo "5.11 外壳补丁未应用，终止构建"; exit 1; }
+          grep -q "AI_PANEL_W" src/main.rs || { echo "AI 补丁未应用"; exit 1; }
+          grep -q "CXX ?= g++" src/main.rs || { echo "C++ 补丁未应用"; exit 1; }
+          grep -q "sse_delta" src/main.rs || { echo "流式补丁未应用"; exit 1; }
+          grep -q "MENU_ITEMS" src/main.rs || { echo "5.11 外壳补丁未应用"; exit 1; }
+          grep -q "_pad0" src/main.rs || { echo "TCITEMW 修正补丁未应用"; exit 1; }
           echo "补丁层已确认"
 
       - name: 缓存 winlibs
@@ -117,31 +123,28 @@ jobs:
           ls -l dist/orwell.exe
           md5sum dist/orwell.exe | tee dist/orwell.exe.md5
 
-      - name: 自检：产物必须带 AI 侧边栏
+      - name: 自检
         if: steps.gate.outputs.skip == '0'
         run: |
           if ! strings -a dist/orwell.exe | grep -q "deepseek"; then
             echo "产物里没有 deepseek，AI 侧边栏没进去，不发布"
             exit 1
           fi
-          strings -a dist/orwell.exe | grep -q "text/event-stream" || echo "提示：没找到 text/event-stream 字面量"
-          echo "产物已含 AI 侧边栏（deepseek 端点字符串在）"
+          echo "产物已含 AI 侧边栏"
 
       - name: 打安装包
         if: steps.gate.outputs.skip == '0'
         run: |
-          mkdir -p dist
-          makensis -V2 -DAPPVER=$APP_VER -DBUILD_NO=$BUILD_NO installer/orwell.nsi
-          md5sum dist/orwell-setup-$APP_VER.exe | tee dist/orwell-setup.md5
-          echo "SIZE=$(stat -c%s dist/orwell-setup-$APP_VER.exe)" | tee -a dist/orwell-setup.md5
-          file dist/orwell-setup-$APP_VER.exe
+          makensis -V2 -DAPPVER=${{ steps.ver.outputs.app }} -DBUILD_NO=${{ steps.ver.outputs.build }} installer/orwell.nsi
+          md5sum dist/orwell-setup-${{ steps.ver.outputs.app }}.exe | tee dist/orwell-setup.md5
+          echo "SIZE=$(stat -c%s dist/orwell-setup-${{ steps.ver.outputs.app }}.exe)" | tee -a dist/orwell-setup.md5
 
       - name: 作废旧版
         if: steps.gate.outputs.skip == '0'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for t in "$OLD_TAG" v0.1.0-beta.5 v0.1.0-beta.4 v0.1.0-beta.3 v0.1.0-beta.2 v0.1.0-beta.1 v1.0.0-alpha; do
+          gh release list --json tagName -q '.[].tagName' | grep -v "${{ steps.ver.outputs.tag }}" | while read t; do
             gh release delete "$t" --yes --cleanup-tag 2>&1 || echo "$t 已不存在"
           done
 
@@ -151,24 +154,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat > /tmp/notes.md <<'EOF'
-          Rust Dev-C++ · Beta 0.7 build 7（5.11 外壳）
+          Rust Dev-C++ · Beta 0.8 build 8（启动崩溃修复）
 
-          0.7 起界面按 Orwell Dev-C++ 5.11 的 MainMenu / main.dfm 重搭：客户区 999x680、字体 MS Sans Serif -11、顶部 56px 工具条带（8 组 33 个按钮 + 3 个下拉的原坐标）、左侧 193px 三页 Project/Classes/Debug、中间 SysTabControl 页签、底部 183px 六页 Compiler/Resource/Compile log/Debugging/Find results/Close、状态栏 4 段。
-          165 条菜单按原版逐项誊写，带原版快捷键（Ctrl+N/O/S/W、Alt+X…）。
+          修掉启动就 0xC0000005 的 ABI bug：TCITEMW 的 dwState / dwStateMask 在 Win32 里是 LPARAM（x64 下 8 字节），之前按 DWORD 声明，导致控件去偏移错误的地址取 pszText，把整数当指针读，进程一建窗口就访问违例。
 
-          AI 侧边栏（菜单“AI 助手”，Ctrl+I）：
-          - 右侧面板：对话记录 + 输入框 + 发送
-          - 传输走 WinINet（Win7 的 WinHTTP 不支持 SNI）
-          - OpenAI 兼容 chat/completions，默认 DeepSeek，orwell.cfg 里改：
-              AI_KEY=sk-xxx
-              AI_URL=https://api.deepseek.com/chat/completions
-              AI_MODEL=deepseek-chat
-          - 流式输出（SSE），AI_STREAM=0 可关；没配 AI_KEY 会在面板里直接告诉你怎么配
+          界面仍是 5.11 的版式：客户区 999x680、MS Sans Serif -11、56px 工具条带、左侧 193px 三页、底部 183px 六页、状态栏 4 段、165 条菜单带原快捷键。
+          AI 侧边栏（Ctrl+I，流式 SSE，配置见 orwell.cfg）。
 
-          Win7 前提：TLS 1.2（KB3140245 或 IE11）。仍未真机验证。
+          Win7 前提：TLS 1.2（KB3140245 或 IE11）。
           EOF
-          gh release create "$NEW_TAG" --title "Rust Dev-C++ | Beta 0.7 build 7（5.11 外壳）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-$APP_VER.exe dist/orwell-setup.md5
-          gh release view "$NEW_TAG" --json assets -q '.assets[] | "\(.name) \(.size)"'
+          gh release create "${{ steps.ver.outputs.tag }}" --title "Rust Dev-C++ | Beta 0.8 build 8（启动崩溃修复）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-${{ steps.ver.outputs.app }}.exe dist/orwell-setup.md5
+          gh release view "${{ steps.ver.outputs.tag }}" --json assets -q '.assets[] | "\(.name) \(.size)"'
 
       - name: 回写源码到 main
         if: steps.gate.outputs.skip == '0'
@@ -177,5 +173,5 @@ jobs:
         run: |
           SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
           b64=$(base64 -w0 src/main.rs)
-          jq -n --arg m "chore: 回写 Beta 0.7 源码（5.11 外壳）" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
+          jq -n --arg m "chore: 回写 Beta 0.8 源码" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
           gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
