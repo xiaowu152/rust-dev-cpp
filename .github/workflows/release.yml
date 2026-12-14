@@ -1,4 +1,4 @@
-# 发版（版本号读 tools/ver.txt：第一行 x.y.z-beta.N，第二行 build 号）
+# 发版（版本号读 tools/ver.txt：第一行对外版本（如 0.1），第二行内部 build 号）
 
 name: release
 
@@ -31,7 +31,7 @@ jobs:
         run: |
           V=$(sed -n '1p' tools/ver.txt | tr -d ' \r\n')
           B=$(sed -n '2p' tools/ver.txt | tr -d ' \r\n')
-          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V-build$B" >> "$GITHUB_OUTPUT"
           echo "app=$V" >> "$GITHUB_OUTPUT"
           echo "build=$B" >> "$GITHUB_OUTPUT"
           echo "ver=$V build=$B"
@@ -67,6 +67,7 @@ jobs:
           grep -q "sse_delta" src/main.rs || { echo "流式补丁未应用"; exit 1; }
           grep -q "MENU_ITEMS" src/main.rs || { echo "5.11 外壳补丁未应用"; exit 1; }
           grep -q "_pad0" src/main.rs || { echo "TCITEMW 修正补丁未应用"; exit 1; }
+          grep -q "orwell-boot.log" src/main.rs || { echo "启动日志补丁未应用"; exit 1; }
           echo "补丁层已确认"
 
       - name: 缓存 winlibs
@@ -154,16 +155,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat > /tmp/notes.md <<'EOF'
-          Rust Dev-C++ · Beta 0.8 build 8（启动崩溃修复）
+          Rust Dev-C++ · ${{ steps.ver.outputs.app }} build ${{ steps.ver.outputs.build }}
 
-          修掉启动就 0xC0000005 的 ABI bug：TCITEMW 的 dwState / dwStateMask 在 Win32 里是 LPARAM（x64 下 8 字节），之前按 DWORD 声明，导致控件去偏移错误的地址取 pszText，把整数当指针读，进程一建窗口就访问违例。
+          build 9：启动即死（0xC0000005）的诊断版。程序在 exe 同目录写 orwell-boot.log，WM_CREATE 每一步都有检查点，并挂了 SetUnhandledExceptionFilter，崩的时候把异常码、出错地址、模块基址、相对偏移一起落盘。
 
-          界面仍是 5.11 的版式：客户区 999x680、MS Sans Serif -11、56px 工具条带、左侧 193px 三页、底部 183px 六页、状态栏 4 段、165 条菜单带原快捷键。
-          AI 侧边栏（Ctrl+I，流式 SSE，配置见 orwell.cfg）。
+          build 8 修的是 TCITEMW 的 ABI：dwState / dwStateMask 在 Win32 里是 LPARAM（x64 下 8 字节），按 DWORD 声明会让控件错位取 pszText，把整数当指针读。
+
+          对外版本号 0.1 不变，内部 build 每次递增。
+
+          界面仍是 5.11 的版式：客户区 999x680、MS Sans Serif -11、56px 工具条带、左侧 193px 三页、底部 183px 六页、状态栏 4 段、165 条菜单带原快捷键。AI 侧边栏（Ctrl+I，流式 SSE，配置见 orwell.cfg）。
 
           Win7 前提：TLS 1.2（KB3140245 或 IE11）。
           EOF
-          gh release create "${{ steps.ver.outputs.tag }}" --title "Rust Dev-C++ | Beta 0.8 build 8（启动崩溃修复）" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-${{ steps.ver.outputs.app }}.exe dist/orwell-setup.md5
+          gh release create "${{ steps.ver.outputs.tag }}" --title "Rust Dev-C++ | ${{ steps.ver.outputs.app }} build ${{ steps.ver.outputs.build }}" --notes-file /tmp/notes.md --prerelease dist/orwell.exe dist/orwell-setup-${{ steps.ver.outputs.app }}.exe dist/orwell-setup.md5
           gh release view "${{ steps.ver.outputs.tag }}" --json assets -q '.assets[] | "\(.name) \(.size)"'
 
       - name: 回写源码到 main
@@ -173,5 +177,5 @@ jobs:
         run: |
           SHA=$(gh api repos/${{ github.repository }}/contents/src/main.rs --jq .sha)
           b64=$(base64 -w0 src/main.rs)
-          jq -n --arg m "chore: 回写 Beta 0.8 源码" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
+          jq -n --arg m "chore: 回写 build ${{ steps.ver.outputs.build }} 源码" --arg c "$b64" --arg s "$SHA" '{message:$m,content:$c,sha:$s}' > /tmp/body.json
           gh api -X PUT repos/${{ github.repository }}/contents/src/main.rs --input /tmp/body.json --jq '.commit.sha'
