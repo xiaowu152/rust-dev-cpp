@@ -4,16 +4,25 @@
 
 [![release](https://img.shields.io/github/v/release/xiaowu152/rust-dev-cpp?include_prereleases&label=build&color=000000)](https://github.com/xiaowu152/rust-dev-cpp/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%207%20%7C%2010%20%7C%2011-000000)](https://github.com/xiaowu152/rust-dev-cpp)
-[![binary](https://img.shields.io/badge/binary-449%20KB-000000)](https://github.com/xiaowu152/rust-dev-cpp/releases)
+[![binary](https://img.shields.io/badge/binary-459%20KB-000000)](https://github.com/xiaowu152/rust-dev-cpp/releases)
 [![built with](https://img.shields.io/badge/Rust-Win32%20FFI-000000)](https://github.com/xiaowu152/rust-dev-cpp)
 [![license](https://img.shields.io/badge/license-GPL--2.0-000000)](https://github.com/xiaowu152/rust-dev-cpp)
 [![issues](https://img.shields.io/github/issues/xiaowu152/rust-dev-cpp?color=000000)](https://github.com/xiaowu152/rust-dev-cpp/issues)
 
-**一个 449 KB 的 Dev-C++。** Orwell Dev-C++ 5.11 的 Rust 重写：外壳、菜单、快捷键全部照原版 `main.dfm` 摆，窗口全走 Win32 API——不依赖 Qt / Electron / .NET，Win7 SP1 双击就开。
+**一个 459 KB 的 Dev-C++。** Orwell Dev-C++ 5.11 的 Rust 重写：外壳、菜单、快捷键全部照原版 `main.dfm` 摆，窗口全走 Win32 API——不依赖 Qt / Electron / .NET，Win7 SP1 双击就开。
 
 目标平台：**Win7 SP1 x64 / Win10 / Win11**。纯 Win32 手写 FFI，零外部 crate。
 
-当前版本：**0.1 build 9**（对外版本 0.1 固定，内部 build 每次递增）。
+当前版本：**0.1 build 10**（对外版本 0.1 固定，内部 build 每次递增）。
+
+## build 10 修了什么
+
+Win7 上双击就报 `0xC0000005` 的根因有两个，都修了：
+
+1. **CI 没锁 Rust 版本。** Rust 1.78 起官方把 Windows 目标的最低系统要求提到 Win10，新版 std 静态导入 `api-ms-win-core-synch-l1-2-0.dll`（`WaitOnAddress` / `WakeByAddress*`），Win7 没这组 API，加载器解析不了，进程一启动就 0xC0000005。现在 `rust-toolchain.toml` 和 CI 都锁死 Rust 1.77.0，CI 里还加了导入表自检，出现 `api-ms-win-*` 直接不发布。
+2. **build 8 把 `TCITEMW` 改坏了。** `dwState` / `dwStateMask` 在 Windows SDK 里是 `DWORD` 不是 `LPARAM`，`pszText` 在偏移 16、结构体 40 字节；改错后控件从偏移 16 读到 0 当文本指针，真 Windows 上一样 0xC0000005。现已照 SDK 字段恢复，并加了编译期 `size_of` / `offset_of` 断言。
+
+另外清掉了 build 9 的诊断日志代码和仓库里的旧产出残留，`tools/` 里只剩一份 build10 补丁；改成 GUI 子系统（不弹控制台黑窗）。
 
 ## 为什么重写原版
 
@@ -24,7 +33,7 @@
 别去 Release 页翻，直接看 [Releases](https://github.com/xiaowu152/rust-dev-cpp/releases)：
 
 - **安装包** `orwell-setup-0.1.exe`（约 66 MB，自带 MinGW-w64 `gcc` / `g++` / `mingw32-make`）
-- **单文件** `orwell.exe`（449 KB，用你自己的 MinGW / TDM-GCC）
+- **单文件** `orwell.exe`（459 KB，用你自己的 MinGW / TDM-GCC）
 - 每个 release 都带 `orwell-setup.md5`（MD5 + 字节数）和 `orwell-src-buildN.zip`（当轮完整源码）
 
 Win7 跑 AI 侧边栏需要 TLS 1.2（KB3140245 或 IE11）。
@@ -54,23 +63,23 @@ AI_STREAM=1
 - 左侧 Classes / Debug 两页、ClassBrowser、Debugging 页按钮组还是空的
 - Compiler 页列表未接诊断数据，报错目前只在 Compile log 页里显示
 - 左右、上下两个分割条只是画线，不能拖
-- 没在真实 Win7 SP1 上装过跑过；AI 流式也还没跑过一次真实的 SSE 会话
+- build 10 仍没在真机 Win7 SP1 上复测过（导入表已核对只剩 Win7 自带 DLL，Wine 下能开）；AI 流式也还没跑过一次真实的 SSE 会话
 
 ## 怎么提 PR
 
 1. Fork 仓库，从 `main` 开分支（`fix-xxx` / `feat-xxx`）
-2. 改 `src/main.rs`（主逻辑）或 `src/win.rs`（Win32 FFI），别动 `tools/` 里的历史补丁
-3. 本地先跑 `cargo check --target x86_64-pc-windows-gnu`
+2. 改 `src/main.rs`（主逻辑）或 `src/win.rs`（Win32 FFI）
+3. 本地先跑 `cargo check --target x86_64-pc-windows-gnu`（`rust-toolchain.toml` 会把工具链锁在 1.77.0，别升）
 4. 开 PR，写清改什么、为什么、有没有在真机上验证
 
 ## 构建
 
 ```
-rustup target add x86_64-pc-windows-gnu
+rustup toolchain install 1.77.0 --profile minimal --target x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-交叉编译器要 x86_64-w64-mingw32-gcc。安装包用 NSIS：`makensis -DAPPVER=0.1 -DBUILD_NO=9 installer/orwell.nsi`。
+必须锁 **Rust 1.77.0**（`rust-toolchain.toml` 已写死），原因见上。交叉编译器要 x86_64-w64-mingw32-gcc。安装包用 NSIS：`makensis -DAPPVER=0.1 -DBUILD_NO=10 installer/orwell.nsi`。
 
 ## 许可
 

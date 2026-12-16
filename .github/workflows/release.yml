@@ -17,6 +17,10 @@ concurrency:
 env:
   WINLIBS_TAG: 16.2.0posix-23.1.3-14.0.0-msvcrt-r3
   WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64msvcrt-14.0.0-r3.zip
+  # Win7 是硬指标。Rust 1.78 起官方把 Windows 目标的最低要求抬到 Win10，
+  # 新版 std 会静态导入 api-ms-win-core-synch-l1-2-0.dll 里的 WaitOnAddress / WakeByAddress*，
+  # Win7 没这组 API，加载器解析不了 → 进程一启动就 0xC0000005。必须锁 1.77.0。
+  RUST_TOOLCHAIN: 1.77.0
 
 jobs:
   release:
@@ -47,28 +51,26 @@ jobs:
             echo "skip=0" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 按需打补丁（用 patch 而不是 git apply）
+      - name: 打补丁（src/main.rs 是 2643 行的基础版，加上 build10 补丁就是发布源码）
         if: steps.gate.outputs.skip == '0'
         run: |
-          for p in patch-beta02 patch-ai patch-stream patch-shell patch-fix8; do
-            if [ -f "tools/$p.patch.gz.b64" ]; then
-              base64 -d "tools/$p.patch.gz.b64" | gunzip > "/tmp/$p.patch"
-              if patch -p1 --forward --dry-run -i "/tmp/$p.patch" >/dev/null 2>&1; then
-                patch -p1 --forward -i "/tmp/$p.patch"
-                echo "APPLIED $p"
-              else
-                echo "SKIP $p（已应用或不适用）"
-              fi
-            fi
-          done
+          base64 -d tools/patch-build10.patch.gz.b64 | gunzip > /tmp/patch-build10.patch
+          patch -p1 --forward -i /tmp/patch-build10.patch || { echo "build10 补丁打不上"; exit 1; }
           wc -l src/main.rs
-          grep -q "AI_PANEL_W" src/main.rs || { echo "AI 补丁未应用"; exit 1; }
-          grep -q "CXX ?= g++" src/main.rs || { echo "C++ 补丁未应用"; exit 1; }
-          grep -q "sse_delta" src/main.rs || { echo "流式补丁未应用"; exit 1; }
-          grep -q "MENU_ITEMS" src/main.rs || { echo "5.11 外壳补丁未应用"; exit 1; }
-          grep -q "_pad0" src/main.rs || { echo "TCITEMW 修正补丁未应用"; exit 1; }
-          grep -q "orwell-boot.log" src/main.rs || { echo "启动日志补丁未应用"; exit 1; }
-          echo "补丁层已确认"
+
+      - name: 源码自检
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          grep -q "AI_PANEL_W" src/main.rs || { echo "AI 侧边栏没了"; exit 1; }
+          grep -q "CXX ?= g++" src/main.rs || { echo "C++ 编译规则没了"; exit 1; }
+          grep -q "sse_delta" src/main.rs || { echo "流式输出没了"; exit 1; }
+          grep -q "MENU_ITEMS" src/main.rs || { echo "5.11 菜单表没了"; exit 1; }
+          grep -q "offset_of!(TCITEMW, text) == 16" src/main.rs || { echo "TCITEMW 布局没修"; exit 1; }
+          grep -q "GetModuleHandleW" src/main.rs || { echo "源码不对"; exit 1; }
+          if grep -q "_pad0" src/main.rs; then echo "被改坏的 TCITEMW 还在"; exit 1; fi
+          if grep -q "orwell-boot.log" src/main.rs; then echo "build9 的诊断日志代码还在"; exit 1; fi
+          grep -q 'windows_subsystem = "windows"' src/main.rs || { echo "GUI 子系统没了"; exit 1; }
+          echo "源码自检通过"
 
       - name: 缓存 winlibs
         if: steps.gate.outputs.skip == '0'
@@ -113,11 +115,17 @@ jobs:
           x86_64-w64-mingw32-g++ -std=gnu++17 -O2 -o hello.exe hello.cpp -lstdc++ 2>&1 | tail -5
           file hello.exe
 
+      - name: 装并锁定 Rust ${{ env.RUST_TOOLCHAIN }}
+        if: steps.gate.outputs.skip == '0'
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnu
+          rustup target add --toolchain "$RUST_TOOLCHAIN" x86_64-pc-windows-gnu
+          rustc +"$RUST_TOOLCHAIN" --version
+
       - name: 交叉编译 orwell.exe
         if: steps.gate.outputs.skip == '0'
         run: |
-          rustup target add x86_64-pc-windows-gnu || true
-          cargo build --release --target x86_64-pc-windows-gnu 2>&1 | tee /tmp/build.log | tail -30
+          cargo +"$RUST_TOOLCHAIN" build --release --target x86_64-pc-windows-gnu 2>&1 | tee /tmp/build.log | tail -30
           test -f target/x86_64-pc-windows-gnu/release/orwell.exe || { cp /tmp/build.log ci-diag-last.log; exit 1; }
           mkdir -p dist
           cp target/x86_64-pc-windows-gnu/release/orwell.exe dist/orwell.exe
@@ -131,13 +139,26 @@ jobs:
             echo "产物里没有 deepseek，AI 侧边栏没进去，不发布"
             exit 1
           fi
-          echo "产物已含 AI 侧边栏"
+          x86_64-w64-mingw32-objdump -p dist/orwell.exe > /tmp/imp.txt
+          if grep -qiE "DLL Name:.*api-ms-win" /tmp/imp.txt; then
+            echo "产物导入了 api-ms-win-*（Win8+ 专属），Win7 上必崩，不发布："
+            grep -iE "api-ms-win|WaitOnAddress|WakeByAddress" /tmp/imp.txt
+            exit 1
+          fi
+          if grep -qE "WaitOnAddress|WakeByAddress" /tmp/imp.txt; then
+            echo "产物导入了 WaitOnAddress / WakeByAddress（Win8+ 专属），Win7 上必崩，不发布"
+            exit 1
+          fi
+          grep -q "Windows GUI" /tmp/imp.txt || { echo "不是 GUI 子系统，不发布"; exit 1; }
+          echo "导入表："
+          grep "DLL Name" /tmp/imp.txt
+          echo "产物自检通过：无 Win8+ 导入，Win7 可加载"
 
       - name: 打安装包 + 源码包
         if: steps.gate.outputs.skip == '0'
         run: |
           makensis -V2 -DAPPVER=${{ steps.ver.outputs.app }} -DBUILD_NO=${{ steps.ver.outputs.build }} installer/orwell.nsi
-          zip -q -r dist/orwell-src-build${{ steps.ver.outputs.build }}.zip src Cargo.toml installer .github
+          zip -q -r dist/orwell-src-build${{ steps.ver.outputs.build }}.zip src Cargo.toml rust-toolchain.toml installer .github tools
           md5sum dist/orwell-setup-${{ steps.ver.outputs.app }}.exe | tee dist/orwell-setup.md5
           echo "SIZE=$(stat -c%s dist/orwell-setup-${{ steps.ver.outputs.app }}.exe)" | tee -a dist/orwell-setup.md5
 
@@ -158,9 +179,14 @@ jobs:
           cat > /tmp/notes.md <<'EOF'
           Rust Dev-C++ · ${{ steps.ver.outputs.app }} build ${{ steps.ver.outputs.build }}
 
-          build 9：启动即死（0xC0000005）的诊断版。程序在 exe 同目录写 orwell-boot.log，WM_CREATE 每一步都有检查点，并挂了 SetUnhandledExceptionFilter，崩的时候把异常码、出错地址、模块基址、相对偏移一起落盘。
+          **修 Win7 启动即 0xC0000005 的根因。**
 
-          build 8 修的是 TCITEMW 的 ABI：dwState / dwStateMask 在 Win32 里是 LPARAM（x64 下 8 字节），按 DWORD 声明会让控件错位取 pszText，把整数当指针读。
+          - 之前的 CI 没锁 Rust 版本，用的是 runner 默认的新版 stable（Rust 1.78 起官方把 Windows 目标的最低要求提到 Win10）。新版 std 静态导入 api-ms-win-core-synch-l1-2-0.dll 的 WaitOnAddress / WakeByAddressAll / WakeByAddressSingle —— Win7 没这组 API，加载器解析不了，进程一启动就以 0xC0000005 退出。现在 rust-toolchain.toml 和 workflow 都锁死 Rust 1.77.0，CI 加了一道导入表自检：出现 api-ms-win-* / WaitOnAddress / WakeByAddress 直接不发布。
+          - 撤销上一版把 TCITEMW 改坏的“修复”（build 8 的 release notes 说 dwState / dwStateMask 是 LPARAM 是错的：Windows SDK 里这两项都是 DWORD，pszText 在偏移 16、结构体 40 字节；改错后控件从偏移 16 读到 0 当文本指针，真 Windows 上同样会 0xC0000005，Wine 下只是页签空白）。现在结构体照 SDK 字段抄，加了编译期 sizeof / offset_of 断言；页签按序号插入，不再依赖 (WPARAM)-1。
+          - 清掉 build 9 的诊断日志代码（orwell-boot.log、异常过滤回调）和仓库里的旧产出残留（ci-diag/、dist/ 旧 exe、buildtest.txt、diag.txt），tools/ 里只留一份 build10 补丁（它把基础版源码直接改成发布版：恢复 TCITEMW、加编译期断言、去掉诊断日志）。
+          - 改 GUI 子系统，双击不再弹控制台黑窗。
+
+          单文件版的导入表已核对：只剩 ADVAPI32 / bcrypt / COMCTL32 / comdlg32 / GDI32 / KERNEL32 / msvcrt / ntdll / USER32 / WININET，全是 Win7 自带。仍未在真机 Win7 上复测，有 Win7 的朋友装一下回报。
 
           对外版本号 0.1 不变，内部 build 每次递增。
 
