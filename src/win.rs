@@ -7,6 +7,7 @@ use std::ffi::c_void;
 pub type HWND = isize;
 pub type HINSTANCE = isize;
 pub type HBRUSH = isize;
+pub type HDC = isize;
 pub type HMENU = isize;
 pub type HFONT = isize;
 pub type LPARAM = isize;
@@ -31,6 +32,7 @@ pub struct MSG {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct RECT {
     pub left: i32,
     pub top: i32,
@@ -116,6 +118,8 @@ pub struct OPENFILENAMEW {
 
 #[link(name = "user32")]
 extern "system" {
+    pub fn GetSysColorBrush(index: i32) -> isize;
+    pub fn DrawEdge(dc: HDC, r: *mut RECT, edge: u32, flags: u32) -> i32;
     pub fn RegisterClassExW(wc: *const WNDCLASSEXW) -> u16;
     pub fn CreateWindowExW(
         dwex: u32,
@@ -156,6 +160,8 @@ extern "system" {
     pub fn SetWindowLongPtrW(h: HWND, index: i32, value: isize) -> isize;
     pub fn CallWindowProcW(p: isize, h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
     pub fn InvalidateRect(h: HWND, r: *const RECT, erase: i32) -> i32;
+    pub fn GetDlgItem(h: HWND, id: i32) -> HWND;
+    pub fn IsWindowVisible(h: HWND) -> i32;
 }
 
 #[link(name = "comdlg32")]
@@ -164,8 +170,58 @@ extern "system" {
     pub fn GetSaveFileNameW(ofn: *mut OPENFILENAMEW) -> i32;
 }
 
+#[repr(C)]
+pub struct BITMAPINFOHEADER {
+    pub bi_size: u32,
+    pub bi_width: i32,
+    pub bi_height: i32,
+    pub bi_planes: u16,
+    pub bi_bit_count: u16,
+    pub bi_compression: u32,
+    pub bi_size_image: u32,
+    pub bi_xppm: i32,
+    pub bi_yppm: i32,
+    pub bi_clr_used: u32,
+    pub bi_clr_important: u32,
+}
+
+#[repr(C)]
+pub struct BITMAPINFO {
+    pub header: BITMAPINFOHEADER,
+    pub colors: [u32; 3],
+}
+
+#[repr(C)]
+pub struct DRAWITEMSTRUCT {
+    pub ctl_type: u32,
+    pub ctl_id: u32,
+    pub item_id: u32,
+    pub item_action: u32,
+    pub item_state: u32,
+    pub hwnd_item: HWND,
+    pub hdc: HDC,
+    pub rc_item: RECT,
+    pub item_data: usize,
+}
+
 #[link(name = "gdi32")]
 extern "system" {
+    pub fn GetDC(h: HWND) -> HDC;
+    pub fn ReleaseDC(h: HWND, dc: HDC) -> i32;
+    pub fn CreateDIBSection(
+        dc: HDC,
+        bi: *const BITMAPINFO,
+        usage: u32,
+        bits: *mut *mut c_void,
+        section: isize,
+        offset: u32,
+    ) -> isize;
+    pub fn DeleteObject(o: isize) -> i32;
+    pub fn CreateCompatibleDC(dc: HDC) -> HDC;
+    pub fn DeleteDC(dc: HDC) -> i32;
+    pub fn SelectObject(dc: HDC, obj: isize) -> isize;
+    pub fn BitBlt(dst: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, rop: u32) -> i32;
+    pub fn FillRect(dc: HDC, r: *const RECT, brush: isize) -> i32;
     pub fn CreateFontW(
         height: i32,
         width: i32,
@@ -259,6 +315,55 @@ pub const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
 pub const OFN_HIDEREADONLY: u32 = 0x0000_0004;
 
 pub const GWLP_WNDPROC: i32 = -4;
+
+// 工具条图标（自绘按钮 + DIB 蒙版绘制）
+pub const BS_OWNERDRAW: u32 = 0x0000_000B;
+pub const WM_DRAWITEM: u32 = 0x002B;
+pub const ODS_SELECTED: u32 = 0x0001;
+pub const ILC_MASK: u32 = 0x0001;
+pub const ILC_COLOR32: u32 = 0x0020;
+pub const ILD_TRANSPARENT: u32 = 0x0001;
+pub const DIB_RGB_COLORS: u32 = 0;
+pub const BI_RGB: u32 = 0;
+pub const COLOR_BTNFACE: i32 = 15;
+pub const EDGE_SUNKEN: u32 = 0x0000_000A;
+pub const BF_RECT: u32 = 0x0000_000F;
+pub const IDC_ARROW444: isize = 32512;
+pub const SRCAND: u32 = 0x0088_00C6;
+pub const SRCPAINT: u32 = 0x00EE_0086;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BLENDFUNCTION {
+    pub blend_op: u8,
+    pub blend_flags: u8,
+    pub src_constant_alpha: u8,
+    pub alpha_format: u8,
+}
+
+#[link(name = "msimg32")]
+extern "system" {
+    pub fn AlphaBlend(
+        dc_dst: HDC,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        dc_src: HDC,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        bf: BLENDFUNCTION,
+    ) -> i32;
+}
+
+#[link(name = "comctl32")]
+extern "system" {
+    pub fn ImageList_Create(cx: i32, cy: i32, flags: u32, initial: i32, grow: i32) -> isize;
+    pub fn ImageList_Add(himl: isize, bitmap: isize, mask: isize) -> isize;
+    pub fn ImageList_Draw(himl: isize, index: i32, dc: HDC, x: i32, y: i32, style: u32) -> i32;
+}
 
 // 颜色（COLORREF = 0x00BBGGRR）
 pub const RGB_WHITE: u32 = 0x00FF_FFFF;
